@@ -20,16 +20,11 @@ use crate::games::GameChoice;
 pub const fn accent(choice: &GameChoice) -> Color {
     match choice {
         GameChoice::Cookie => Color::LightYellow,
-        GameChoice::Factory => Color::Cyan,
-        GameChoice::Rpg => Color::LightRed,
         GameChoice::Abyss => Color::LightBlue,
-        GameChoice::Godfield => Color::Red,
         GameChoice::Metropolis => Color::LightCyan,
-        GameChoice::LoopMarch => Color::LightGreen,
         GameChoice::Everlight => Color::LightMagenta,
         GameChoice::StarRing => Color::Yellow,
         GameChoice::Pachinko => Color::White,
-        GameChoice::Expedition => Color::Green,
     }
 }
 
@@ -50,12 +45,9 @@ pub fn hp_bar_string(ratio: f64, width: usize) -> String {
 }
 
 /// この比率を上回る間は green、以下になると yellow 以下の警戒色に変わる。
-/// バー色 ([`hp_ratio_color`]) とテキスト警告 (各ゲームの `render_hp_warning`
-/// 相当) の両方がこの定数を参照することで、閾値がずれて「バーは黄色なのに
-/// 警告文が出ない」ような不整合を防ぐ。
-pub const HP_CAUTION_RATIO: f64 = 2.0 / 3.0;
+const HP_CAUTION_RATIO: f64 = 2.0 / 3.0;
 /// この比率以下で red (危険表示) になる。
-pub const HP_DANGER_RATIO: f64 = 1.0 / 3.0;
+const HP_DANGER_RATIO: f64 = 1.0 / 3.0;
 
 /// HP 比率から警戒色を 3 段階 (green > 2/3 > yellow > 1/3 > red) で返す。
 /// ゲームをまたいで同じ閾値にすることで、プレイヤーが「黄色は危険」を
@@ -106,16 +98,11 @@ mod tests {
     fn accent_covers_every_game_choice_with_a_distinct_color() {
         let choices = [
             GameChoice::Cookie,
-            GameChoice::Factory,
-            GameChoice::Rpg,
             GameChoice::Abyss,
-            GameChoice::Godfield,
             GameChoice::Metropolis,
-            GameChoice::LoopMarch,
             GameChoice::Everlight,
             GameChoice::StarRing,
             GameChoice::Pachinko,
-            GameChoice::Expedition,
         ];
         let colors: Vec<Color> = choices.iter().map(accent).collect();
         for i in 0..colors.len() {

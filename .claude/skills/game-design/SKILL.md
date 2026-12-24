@@ -4,7 +4,7 @@ description: ゲームデザインを分析し、面白さを改善するため�
 user_invocable: true
 arguments:
   - name: target
-    description: "分析対象（cookie, factory, rpg, all）。省略時は全ゲーム"
+    description: "分析対象（cookie, abyss, metropolis, everlight, starringe, pachinko, all）。省略時は全ゲーム"
     required: false
 ---
 
@@ -18,8 +18,11 @@ arguments:
 
 対象ゲームのディレクトリ:
 - cookie: `src/games/cookie/`
-- factory: `src/games/factory/`
-- rpg: `src/games/rpg/`
+- abyss: `src/games/abyss/`
+- metropolis: `src/games/metropolis/`
+- everlight: `src/games/everlight/`
+- starringe: `src/games/starringe/`
+- pachinko: `src/games/pachinko/`
 
 ## 分析手順
 

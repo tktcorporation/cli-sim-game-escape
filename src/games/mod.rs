@@ -3,13 +3,8 @@
 pub mod abyss;
 pub mod cookie;
 pub mod everlight;
-pub mod expedition;
-pub mod factory;
-pub mod godfield;
-pub mod loopmarch;
 pub mod metropolis;
 pub mod pachinko;
-pub mod rpg;
 pub mod starringe;
 
 use std::cell::{Cell, RefCell};
@@ -43,22 +38,20 @@ pub trait Game {
 }
 
 /// Which game the player has selected (or is choosing).
+///
+/// セーブの localStorage キーは各ゲームの `save.rs` が持つ。`loopmarch_save` と
+/// `expedition_save_v1` は収録を外したゲームのデータがブラウザに残っている
+/// キーなので、別のゲームに使い回さない。
 #[derive(Clone, Debug, PartialEq)]
 pub enum GameChoice {
     Cookie,
-    Factory,
-    Rpg,
     Abyss,
-    Godfield,
     Metropolis,
-    LoopMarch,
     Everlight,
     /// 星環 — 迫る鉱石を公転砲台で砕く放置ゲーム
     StarRing,
     /// 玉響 — 釘を読んで台を選び、玉の行方に祈るパチンコ
     Pachinko,
-    /// 遠征団 — 行軍糧を貯めて短い遠征へ出し、結果でのみ絆が育つ
-    Expedition,
 }
 
 /// Top-level application state.
@@ -90,15 +83,10 @@ pub enum AppState {
 pub fn create_game(choice: &GameChoice) -> Box<dyn Game> {
     match choice {
         GameChoice::Cookie => Box::new(cookie::CookieGame::new()),
-        GameChoice::Factory => Box::new(factory::FactoryGame::new()),
-        GameChoice::Rpg => Box::new(rpg::RpgGame::new()),
         GameChoice::Abyss => Box::new(abyss::AbyssGame::new()),
-        GameChoice::Godfield => Box::new(godfield::GodFieldGame::new()),
         GameChoice::Metropolis => Box::new(metropolis::MetropolisGame::new()),
-        GameChoice::LoopMarch => Box::new(loopmarch::LoopMarchGame::new()),
         GameChoice::Everlight => Box::new(everlight::EverlightGame::new()),
         GameChoice::StarRing => Box::new(starringe::StarRingGame::new()),
         GameChoice::Pachinko => Box::new(pachinko::PachinkoGame::new()),
-        GameChoice::Expedition => Box::new(expedition::ExpeditionGame::new()),
     }
 }

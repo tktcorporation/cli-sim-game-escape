@@ -48,10 +48,7 @@ fn find_bracket_key_in_push(source: &str) -> Vec<(usize, String)> {
 
         // Check: is this inside a non-clickable `push(` call?
         let has_push = line.contains(".push(");
-        let has_clickable = line.contains("push_clickable(")
-            || line.contains("push_choice(")
-            || line.contains("push_choice_dim(")
-            || line.contains("push_overlay_hints(");
+        let has_clickable = line.contains("push_clickable(");
 
         if has_push && !has_clickable {
             violations.push((line_num_0 + 1, trimmed.to_string()));
@@ -71,7 +68,7 @@ fn no_bracket_keys_in_non_clickable_push() {
     if !all_violations.is_empty() {
         let mut msg = String::from(
             "Found bracket-key text [X] in non-clickable cl.push() calls.\n\
-             These should use push_clickable() or a helper like push_overlay_hints().\n\
+             These should use push_clickable().\n\
              See ARCHITECTURE.md Rule 1.\n\n",
         );
         for (file, line_num, line) in &all_violations {
@@ -116,13 +113,6 @@ mod tests {
     #[test]
     fn allows_push_clickable() {
         let source = r#"cl.push_clickable(Line::from(" [I] 持ち物"), OPEN_INVENTORY);"#;
-        let violations = find_bracket_key_in_push(source);
-        assert!(violations.is_empty());
-    }
-
-    #[test]
-    fn allows_push_choice() {
-        let source = r#"push_choice(&mut cl, 0, "中に入る");"#;
         let violations = find_bracket_key_in_push(source);
         assert!(violations.is_empty());
     }

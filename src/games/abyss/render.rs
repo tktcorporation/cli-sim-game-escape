@@ -1889,7 +1889,7 @@ mod tests {
     /// `render_retreat_dialog` は Settings タブの上に、同じフレーム内で重ね
     /// 描きされる。`Paragraph` はテキストのあるセルしか書き換えないため、
     /// `Clear` を挟まずに描くとダイアログの余白セルに配下の文字がそのまま
-    /// 残る — 「モーダル表示時に背面が透ける」不具合の実体 (rpg/everlightの
+    /// 残る — 「モーダル表示時に背面が透ける」不具合の実体 (everlightの
     /// 同種テストと同じ検証)。
     #[test]
     fn retreat_dialog_clears_background_glyphs_underneath() {

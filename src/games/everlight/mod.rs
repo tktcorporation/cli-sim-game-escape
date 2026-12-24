@@ -49,7 +49,7 @@ pub struct EverlightGame {
 /// 前フレームのカウンタのスナップショット。render 毎に差分を見て演出を
 /// トリガする (`detect_transitions`)。値そのものではなく単調増加カウンタの
 /// 差分を見るのは、1回のrenderに複数tickがまとまった時に演出の発火を
-/// 取りこぼさないため (loopmarchと同じ設計、state.rsのコメント参照)。
+/// 取りこぼさないため (state.rsのコメント参照)。
 #[derive(Clone, Copy)]
 struct PrevSnapshot {
     phase: Phase,
