@@ -251,6 +251,15 @@ impl Default for MetropolisGame {
     }
 }
 
+impl MetropolisGame {
+    fn flush_save(&mut self) {
+        // best-effort: 失敗時の戻り値は無視する (warn は save_game 内で出力済)。
+        #[cfg(target_arch = "wasm32")]
+        let _ = save::save_game(&self.state);
+        self.save_countdown = save::AUTOSAVE_INTERVAL;
+    }
+}
+
 impl Game for MetropolisGame {
     fn choice(&self) -> GameChoice {
         GameChoice::Metropolis
@@ -435,15 +444,18 @@ impl Game for MetropolisGame {
         // 30 秒間隔 (= 300 ticks) は cookie/save と揃えている。
         self.save_countdown = self.save_countdown.saturating_sub(delta_ticks);
         if self.save_countdown == 0 {
-            // best-effort autosave: 失敗時の戻り値は無視する (warn は save_game 内で出力済)。
-            #[cfg(target_arch = "wasm32")]
-            let _ = save::save_game(&self.state);
-            self.save_countdown = save::AUTOSAVE_INTERVAL;
+            self.flush_save();
         }
 
         if let (Some(s), Some(e)) = (t_start, perf_now_ms()) {
             self.perf.borrow_mut().record_tick((e - s) as f32);
         }
+    }
+
+    /// メニューへ戻るとこのインスタンスは破棄される。定期オートセーブを
+    /// 待つと、直前の最大30秒ぶんの進みが消える。
+    fn on_leave(&mut self) {
+        self.flush_save();
     }
 
     fn render(&self, f: &mut Frame, area: Rect, click_state: &Rc<RefCell<ClickState>>) {
@@ -613,5 +625,14 @@ mod tests {
             !matches!(g.state.tile(sx, sy), Tile::Built(Building::Shop)),
             "AI should not leave the inactive Shop in place"
         );
+    }
+
+    #[test]
+    fn leaving_saves_without_waiting_for_the_autosave_timer() {
+        let mut game = MetropolisGame::new();
+        game.tick(100);
+        assert!(game.save_countdown < save::AUTOSAVE_INTERVAL);
+        game.on_leave();
+        assert_eq!(game.save_countdown, save::AUTOSAVE_INTERVAL);
     }
 }
