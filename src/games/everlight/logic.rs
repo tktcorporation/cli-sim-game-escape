@@ -1470,8 +1470,10 @@ fn move_ember_drops(state: &mut EverlightState) {
         let dist = dx.hypot(dy);
         if d.caught || dist <= radius {
             d.caught = true;
+            // 残光は捕まえた時点で入れる。灯へ飛んでいる間に夜番が終わったり
+            // 保存されたりしても、捕まえたぶんは失われない。
+            ember += std::mem::take(&mut d.ember);
             if dist <= EMBER_PULL_SPEED {
-                ember += d.ember;
                 growth += d.growth;
                 caught += 1;
                 return false;
@@ -2747,6 +2749,20 @@ mod tests {
             rest_ticks: EMBER_REST_TICKS,
             caught: false,
         }
+    }
+
+    #[test]
+    fn embers_flying_to_the_lantern_are_paid_even_if_the_night_ends_first() {
+        let mut state = EverlightState::new();
+        start_vigil(&mut state);
+        // 拾う範囲を広げると、1tickでは灯に届かない距離でも捕まる。
+        let x = state.lantern.x - (EMBER_PULL_SPEED + 5.0);
+        state.ember_drops.push(EmberDrop { ember: 9, caught: true, ..ember_at(x) });
+        let before = state.ember;
+        move_ember_drops(&mut state);
+        assert_eq!(state.ember_drops.len(), 1, "まだ灯に届いていない");
+        retreat_to_camp(&mut state);
+        assert_eq!(state.ember, before + 9);
     }
 
     #[test]

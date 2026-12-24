@@ -454,8 +454,8 @@ fn draw_embers(state: &EverlightState, field: &mut DotField, view: &View, time: 
         // 消える直前は明滅して「急げ」を伝える。
         let fading = !drop.caught && drop.rest_ticks <= EMBER_FADE_TICKS;
         let alive = if fading { 0.35 + 0.45 * (time * 2.2).sin().abs() } else { 1.0 };
-        // 残光を持つ残り火だけ大きく明るい。
-        let size = if drop.ember > 0 { 2.6 } else { 1.9 };
+        // 残光を持つ残り火と、灯に捕まって飛んでいる残り火は大きく明るい。
+        let size = if drop.ember > 0 || drop.caught { 2.6 } else { 1.9 };
         draw_ember(field, view, state.ember_draw_pos(drop), size, alive, time + i as f32 * 1.3);
     }
 }

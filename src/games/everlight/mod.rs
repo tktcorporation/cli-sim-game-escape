@@ -223,18 +223,20 @@ impl EverlightGame {
 
     fn tick_short_night(&mut self, delta_ticks: u32) {
         let Some(game) = &mut self.short_night else { return };
-        let mut night_over = false;
+        // いつ閉じられても失わせない。夜の決着は、余韻を待たずその場で残す。
+        let mut save_due = false;
         for _ in 0..delta_ticks {
             let before = game.night.as_ref().map(|n| (n.tally, n.afterglow.is_some(), n.moon_felled));
             game.tick();
+            save_due |= game.night.is_some() && game.clock.is_multiple_of(SHORT_NIGHT_SAVE_TICKS);
             let after = game.night.as_ref().map(|n| (n.tally, n.afterglow.is_some(), n.moon_felled));
             let (Some((was, was_out, _)), Some((now, is_out, dawn))) = (before, after) else {
-                night_over |= before.is_some();
+                save_due |= before.is_some();
                 break;
             };
             if is_out && !was_out {
                 sound::play(if dawn { sound::VICTORY } else { sound::DEFEAT });
-                night_over = true;
+                save_due = true;
                 continue;
             }
             if now.leaks > was.leaks {
@@ -250,9 +252,7 @@ impl EverlightGame {
                 sound::play(sound::EMBER);
             }
         }
-        // いつ閉じられても失わせない。夜の決着は、余韻を待たずその場で残す。
-        let periodic = game.night.is_some() && game.clock.is_multiple_of(SHORT_NIGHT_SAVE_TICKS);
-        if night_over || periodic {
+        if save_due {
             self.save_short_night();
         }
     }
