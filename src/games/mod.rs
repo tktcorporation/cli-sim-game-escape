@@ -27,6 +27,12 @@ pub trait Game {
     /// Advance game logic by `delta_ticks` discrete ticks.
     fn tick(&mut self, delta_ticks: u32);
 
+    /// Tell the game how far the clock is between the last tick and the next
+    /// (0.0..1.0), right before `render`. Real-time games use it to draw
+    /// positions between two ticks so motion looks smooth at 60fps while
+    /// logic stays at 10 ticks/sec. No-op by default.
+    fn set_frame_alpha(&mut self, _alpha: f64) {}
+
     /// Called once, right before the player leaves this game back to the
     /// main menu. Games that only autosave on a timer/event would otherwise
     /// lose progress made since the last save if the player quits early;

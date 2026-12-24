@@ -35,6 +35,16 @@ pub fn lane_center_x(lane: usize) -> f64 {
     lane_w * (lane as f64 + 0.5)
 }
 
+/// 灯の真上に立つ「光の柱」の半幅。自動照準の武器 (光弾/氷華) が狙うのは
+/// この柱の中にいる敵だけで、render.rs は同じ幅を実際に照らして見せる。
+///
+/// 自動照準が盤面全体に届くと、灯をどこに置いても同じ敵が同じ順に倒れ、
+/// 唯一の操作である「灯を動かす」が結果に効かなくなる
+/// (`simulator::moving_the_lantern_beats_standing_still` が押さえる性質)。
+/// 柱は約3レーンぶん — 真下にぴったり合わせなくても当たる寛容さは残し、
+/// 盤面の反対側は動かないと守れない幅にする。
+pub const AIM_HALF_WIDTH: f64 = 14.0;
+
 /// 1レーンの半幅。極光の命中判定幅・薙ぎ払い演出の帯幅で共用する。
 pub const LANE_HALF_WIDTH: f64 = WORLD_W / COLUMNS as f64 / 2.0;
 
@@ -44,7 +54,7 @@ pub const LANTERN_MOVE_UNITS_PER_TICK: f64 = 6.0;
 
 pub const WAVE_DURATION_TICKS: u32 = 300;
 pub const BOSS_EVERY_N_WAVES: u32 = 5;
-pub const ELITE_BASE_INTERVAL_TICKS: u32 = 170;
+pub const ELITE_BASE_INTERVAL_TICKS: u32 = 300;
 
 pub const MAX_WEAPON_SLOTS: usize = 4;
 pub const MAX_PASSIVE_SLOTS: usize = 4;
@@ -155,7 +165,7 @@ impl EnemyKind {
     pub fn base_hp(self) -> i32 {
         match self {
             EnemyKind::Wisp => 7,
-            EnemyKind::Husk => 24,
+            EnemyKind::Husk => 20,
             EnemyKind::Swarmling => 3,
             EnemyKind::Elite => 55,
             // ボス級は「ふよふよ」揺れながら弾/召喚も飛ばしてくる分、単純な
@@ -220,8 +230,8 @@ impl EnemyKind {
     /// 防衛線を「漏らして」しまった時に灯へ与えるダメージ。
     pub fn contact_damage(self) -> i32 {
         match self {
-            EnemyKind::Wisp => 3,
-            EnemyKind::Husk => 7,
+            EnemyKind::Wisp => 2,
+            EnemyKind::Husk => 5,
             EnemyKind::Swarmling => 1,
             EnemyKind::Elite => 11,
             EnemyKind::Boss => 22,
@@ -240,25 +250,39 @@ impl EnemyKind {
         }
     }
 
+    /// 討った時に落とす残光。1発で砕ける雑魚は灯の育ちだけを進め、残光は
+    /// 持たない — 1夜に千体単位で倒すので、1ずつでも持たせると拠点の強化が
+    /// 数夜で買い尽くせてしまう。
     pub fn ember_reward(self) -> u32 {
         match self {
-            EnemyKind::Wisp => 1,
-            EnemyKind::Husk => 3,
-            EnemyKind::Swarmling => 1,
-            EnemyKind::Elite => 12,
-            EnemyKind::Boss => 80,
-            EnemyKind::Sniper => 4,
-            EnemyKind::Shielded => 6,
-            EnemyKind::Splitter => 2,
-            EnemyKind::SprayShielded => 7,
-            EnemyKind::AuroraShielded => 8,
-            EnemyKind::Charger => 5,
-            EnemyKind::Caster => 5,
-            EnemyKind::Wraith => 9,
-            EnemyKind::ShadowWitch => 70,
-            EnemyKind::Serpent => 75,
-            EnemyKind::FullMoonBoss => 110,
-            EnemyKind::Brute => 10,
+            EnemyKind::Wisp | EnemyKind::Swarmling | EnemyKind::Husk | EnemyKind::Splitter => 0,
+            EnemyKind::Sniper | EnemyKind::Charger | EnemyKind::Caster => 1,
+            EnemyKind::Shielded | EnemyKind::SprayShielded | EnemyKind::AuroraShielded => 1,
+            EnemyKind::Wraith | EnemyKind::Brute => 2,
+            EnemyKind::Elite => 10,
+            EnemyKind::Boss => 40,
+            EnemyKind::ShadowWitch => 45,
+            EnemyKind::Serpent => 70,
+            EnemyKind::FullMoonBoss => 90,
+        }
+    }
+
+    /// 討った時に落とす残り火の数 = 灯の育ちが進む量。
+    pub fn growth_reward(self) -> u32 {
+        match self {
+            EnemyKind::Wisp | EnemyKind::Swarmling => 1,
+            EnemyKind::Husk
+            | EnemyKind::Sniper
+            | EnemyKind::Splitter
+            | EnemyKind::Charger
+            | EnemyKind::Caster => 2,
+            EnemyKind::Shielded
+            | EnemyKind::SprayShielded
+            | EnemyKind::AuroraShielded
+            | EnemyKind::Wraith
+            | EnemyKind::Brute => 3,
+            EnemyKind::Elite => 5,
+            EnemyKind::Boss | EnemyKind::ShadowWitch | EnemyKind::Serpent | EnemyKind::FullMoonBoss => 10,
         }
     }
 
@@ -395,7 +419,8 @@ pub struct Enemy {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum WeaponKind {
-    /// 光弾 — 最も差し迫った敵へ自動照準する単発。信頼できる単体火力。
+    /// 光弾 — 光の柱の中で最も差し迫った敵へ自動照準する。段階が上がると
+    /// 弾の列が増える。
     Bolt,
     /// 散光 — 扇状に複数発。横への面制圧。
     Spray,
@@ -420,6 +445,10 @@ pub enum WeaponKind {
     Wave,
 }
 
+/// 最初から使える武器。遠くを撃つ光弾と、手元を薙ぐ光輪という役割の違う
+/// 2つを渡し、最初の夜の強化選択から「どちらを伸ばすか」を選べるようにする。
+pub const INITIAL_WEAPONS: [WeaponKind; 2] = [WeaponKind::Bolt, WeaponKind::Halo];
+
 impl WeaponKind {
     pub fn all() -> &'static [WeaponKind] {
         &[
@@ -434,24 +463,23 @@ impl WeaponKind {
         ]
     }
 
-    /// 解放に必要な残光コスト。`None` は最初から解放済み (光弾のみ) を表す。
-    /// 光弾以外は拠点で解放するまで初期武器にも宝箱の候補にもならない
+    /// 解放に必要な残光コスト。`None` は最初から解放済み (`INITIAL_WEAPONS`) を表す。
+    /// それ以外は拠点で解放するまで初期武器にも宝箱の候補にもならない
     /// (`CampUpgrades::is_weapon_unlocked`/`logic::candidate_boons` 参照)。
     ///
-    /// 散光/極光/光輪/流星は最初の1〜2回の夜番でほぼ揃う程度の安さに
-    /// 抑えている。バランス調整 (`simulator::even_maxed_out_investment_*`
-    /// 等) がこの4種をすぐ使える前提で成り立っているため — 高くしすぎると
+    /// 散光/極光/流星は最初の1〜2回の夜番でほぼ揃う程度の安さに抑えて
+    /// いる。バランス調整 (`simulator::even_maxed_out_investment_*`
+    /// 等) がこれらをすぐ使える前提で成り立っているため — 高くしすぎると
     /// 装備が長期間Bolt単体に偏り、難易度カーブが破綻する
     /// (`simulator::new_enemy_kinds_and_meteor_weapon_appear_over_a_long_run`
     /// で実測して確認済み)。新武器3種 (氷華/雷光/波光) は「だんだん増やして
-    /// いく」体験の主眼なので、この4種よりはっきり高価にして解放順そのもの
+    /// いく」体験の主眼なので、これらよりはっきり高価にして解放順そのもの
     /// が進行の目安になるようにしている。
     pub fn unlock_cost(self) -> Option<u32> {
         match self {
-            WeaponKind::Bolt => None,
+            WeaponKind::Bolt | WeaponKind::Halo => None,
             WeaponKind::Spray => Some(15),
             WeaponKind::Aurora => Some(25),
-            WeaponKind::Halo => Some(35),
             WeaponKind::Meteor => Some(50),
             WeaponKind::Frost => Some(120),
             WeaponKind::Chain => Some(160),
@@ -503,7 +531,7 @@ impl WeaponKind {
 
     pub fn summary(self) -> &'static str {
         match self {
-            WeaponKind::Bolt => "最も差し迫った敵へ自動照準",
+            WeaponKind::Bolt => "光の柱の中の敵を撃つ",
             WeaponKind::Spray => "扇状に複数発を散射",
             WeaponKind::Aurora => "灯のレーンを縦に薙ぐ",
             WeaponKind::Halo => "灯を周回する光の輪",
@@ -585,7 +613,7 @@ impl OwnedWeapon {
     pub fn damage(&self) -> i32 {
         let l = self.level as i32;
         let base = match self.kind {
-            WeaponKind::Bolt => 8 + (l - 1) * 3,
+            WeaponKind::Bolt => 8 + (l - 1) * 2,
             WeaponKind::Spray => 5 + (l - 1) * 2,
             WeaponKind::Aurora => 14 + (l - 1) * 5,
             // 巨鬼のような低速・高耐久の敵が判定半径に長く留まる前提で、
@@ -607,7 +635,7 @@ impl OwnedWeapon {
     pub fn cooldown_ticks(&self) -> u32 {
         let l = self.level;
         let base = match self.kind {
-            WeaponKind::Bolt => 8u32.saturating_sub(l - 1).max(4),
+            WeaponKind::Bolt => 5u32.saturating_sub((l - 1) / 2).max(3),
             WeaponKind::Spray => 14u32.saturating_sub(l - 1).max(9),
             WeaponKind::Aurora => 26u32.saturating_sub((l - 1) * 3).max(14),
             WeaponKind::Halo => 5,
@@ -635,6 +663,8 @@ impl OwnedWeapon {
     pub fn projectile_count(&self) -> u32 {
         match self.kind {
             WeaponKind::Spray => 2 + self.level,
+            // 段階が上がったことを、数字ではなく弾の列が増えることで見せる。
+            WeaponKind::Bolt => 1 + (self.level - 1) / 2,
             _ => 1,
         }
     }
@@ -695,7 +725,7 @@ pub enum PassiveKind {
     Haste,
     /// 灯心 — 灯の最大値上昇 (取得時に現在値も回復)。
     Radiance,
-    /// 引力 — 宝箱の捕捉範囲拡大。
+    /// 引力 — 残り火と宝箱の捕捉範囲拡大。
     Magnet,
 }
 
@@ -726,7 +756,7 @@ impl PassiveKind {
             PassiveKind::Power => "全武器の威力上昇",
             PassiveKind::Haste => "灯の移動速度上昇",
             PassiveKind::Radiance => "灯の最大値上昇 (即回復)",
-            PassiveKind::Magnet => "宝箱の捕捉範囲拡大",
+            PassiveKind::Magnet => "残り火と宝箱を遠くから引き寄せる",
         }
     }
 
@@ -815,6 +845,8 @@ impl Loadout {
 pub struct Projectile {
     pub x: f64,
     pub y: f64,
+    /// 直前のtickでの位置。描画の補間に使う。
+    pub prev: (f64, f64),
     pub vx: f64,
     pub vy: f64,
     pub damage: i32,
@@ -880,6 +912,50 @@ pub struct KillEffect {
     pub x: f64,
     pub y: f64,
     pub ticks_left: u32,
+    /// 倒した敵の色と大きさ。何をどれだけ砕いたかを破片の色と量で返す。
+    pub color: Color,
+    pub radius: f64,
+}
+
+/// 倒した敵が落とす残り火。灯の高さまで落ちてしばらく燻り、灯を近づけると
+/// 吸い寄せられて「灯の育ち」と残光になる。拾わなければ消える。
+///
+/// Vampire Survivors 系の経験値ジェムと同じ役割で、「敵を狙うために動く」
+/// だけだった灯に「拾いに行く」というもう1つの行き先を与える。危ない敵の
+/// 前に居続けるか、燻る残り火を取りに行くかが毎秒の判断になる。
+#[derive(Clone, Debug)]
+pub struct EmberDrop {
+    pub x: f64,
+    pub y: f64,
+    pub prev: (f64, f64),
+    /// 落下中の横への散り。複数個を落とす敵の残り火が重ならないようにする。
+    pub vx: f64,
+    /// 拾った時に得る残光。
+    pub ember: u32,
+    /// 拾った時に進む灯の育ち。
+    pub growth: u32,
+    /// 地面に着いてから消えるまでの残りtick。
+    pub rest_ticks: u32,
+    /// 灯に捕まって吸い寄せられている最中か。一度捕まえたら離れても外れない。
+    pub caught: bool,
+}
+
+pub const EMBER_FALL_SPEED: f64 = 3.4;
+/// 残り火が燻る高さ。灯と同じ高さに揃え、左右へなぞるだけで拾えるようにする。
+pub const EMBER_REST_Y: f64 = LANTERN_Y;
+pub const EMBER_REST_TICKS: u32 = 60;
+/// 消える直前に明滅し始める残りtick。
+pub const EMBER_FADE_TICKS: u32 = 20;
+pub const EMBER_BASE_CATCH_RADIUS: f64 = 9.0;
+/// 捕まった残り火が灯へ飛ぶ速さ。素の灯の移動より十分速くする。
+pub const EMBER_PULL_SPEED: f64 = 11.0;
+pub const MAX_EMBER_DROPS: usize = 160;
+
+/// 灯の育ち `level` から次の段階に必要な量。最初の1回は10秒前後で届く。
+/// 敵の数は波と共に増えていくので、必要量も2乗で伸ばして、強化の間隔が
+/// 詰まりすぎないようにする。
+pub fn growth_needed(level: u32) -> u32 {
+    6 + level * 4 + level * level
 }
 
 /// `AURORA_FLASH_TICKS`/`METEOR_FLASH_TICKS`と同じ理由 (`GameTime::update`
@@ -888,7 +964,13 @@ pub struct KillEffect {
 /// 起こり得る。
 pub const KILL_EFFECT_TICKS: u32 = 5;
 
-// ── レベルアップ選択肢 (宝箱を取ると開く) ───────────────────────────
+/// 灯が削れた時に戦場を揺らす長さ。
+pub const SHAKE_TICKS: u32 = 4;
+/// 強化選択が開いた直後、入力を受け付けない長さ。戦闘中に連打していた指が
+/// そのまま選択肢を押してしまうのを防ぐ。
+pub const BOON_GUARD_TICKS: u32 = 4;
+
+// ── 強化の選択肢 (宝箱を取るか、灯が育つと開く) ───────────────────────────
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoonKind {
@@ -918,13 +1000,20 @@ pub struct Lantern {
     pub light: i32,
     pub light_max: i32,
     pub x: f64,
+    /// 直前のtickでのx。描画が2つのtickの間を補間するために使う。
+    pub prev_x: f64,
+    /// 灯が向かっている先のx。指でなぞる操作はレーンの刻みに丸めず、
+    /// 触れた位置そのものへ動かす。
+    pub target_x: f64,
+    /// `target_x` が属するレーン。キー操作の1歩の起点になる。
     pub target_lane: usize,
 }
 
 impl Lantern {
     pub fn new(light_max: i32) -> Self {
         let start_lane = COLUMNS / 2;
-        Self { light: light_max, light_max, x: lane_center_x(start_lane), target_lane: start_lane }
+        let x = lane_center_x(start_lane);
+        Self { light: light_max, light_max, x, prev_x: x, target_x: x, target_lane: start_lane }
     }
 }
 
@@ -1023,7 +1112,7 @@ pub struct CampUpgrades {
     pub max_unlocked_rank: u32,
     /// 拠点で選択中の挑戦ランク。1..=max_unlocked_rank にクランプする。
     pub selected_rank: u32,
-    /// 解放済みの武器一覧。光弾は常にここへ含まれる (無料の初期武器)。
+    /// 解放済みの武器一覧。`INITIAL_WEAPONS` は常にここへ含まれる。
     /// 未解放の武器は初期武器にも宝箱のNewWeapon候補にもならない
     /// (`is_weapon_unlocked`/`logic::candidate_boons`)。
     pub unlocked_weapons: Vec<WeaponKind>,
@@ -1041,7 +1130,7 @@ impl Default for CampUpgrades {
             extra_weapon_slot_level: 0,
             max_unlocked_rank: 1,
             selected_rank: 1,
-            unlocked_weapons: vec![WeaponKind::Bolt],
+            unlocked_weapons: INITIAL_WEAPONS.to_vec(),
             starting_weapon: WeaponKind::Bolt,
             lantern_type: LanternType::Steady,
         }
@@ -1189,6 +1278,13 @@ pub struct EverlightState {
     pub enemy_bullets: Vec<EnemyBullet>,
     pub chests: Vec<Chest>,
     pub kill_effects: Vec<KillEffect>,
+    pub ember_drops: Vec<EmberDrop>,
+    /// 残り火を拾って溜まる灯の育ち。`growth_needed(growth_level)` に届くと
+    /// 強化を1つ選べる。
+    pub growth: u32,
+    pub growth_level: u32,
+    /// この夜番で一度でも灯を動かしたか。操作の合図を出すかどうかに使う。
+    pub steered_this_vigil: bool,
     pub loadout: Loadout,
     pub wave: u32,
     pub elapsed_ticks: u64,
@@ -1202,6 +1298,8 @@ pub struct EverlightState {
     /// 同一tickに複数の宝箱を取った時、現在のモーダルが閉じた後に
     /// 続けて開くべきレベルアップモーダルの残数。
     pub queued_boon_rolls: u32,
+    /// 強化選択が開いた直後の入力ロックの残りtick (`BOON_GUARD_TICKS`)。
+    pub boon_guard_ticks: u32,
     pub boss_telegraph: Option<BossTelegraph>,
     /// この夜番で挑んでいるランク。拠点の `camp.selected_rank` を
     /// `start_vigil` 時点でコピーする (夜番中にランク選択を変えても
@@ -1229,6 +1327,10 @@ pub struct EverlightState {
     pub kill_count: u32,
     pub breach_count: u32,
     pub chest_caught_count: u32,
+    /// 拾った残り火の数。
+    pub ember_caught_count: u32,
+    /// 強化選択が開いた回数 (宝箱・灯の育ちの両方)。
+    pub boon_open_count: u32,
     pub boss_spawn_count: u32,
     /// Dawn (夜のマイルストーン達成) を迎えた回数。他の演出用カウンタと
     /// 同じ理由で `start_vigil` でリセットしない。
@@ -1237,6 +1339,14 @@ pub struct EverlightState {
     pub light_hit_count: u32,
     pub last_light_damage: Option<(i32, u32)>,
     pub lantern_hurt_flash: FlashTimer,
+    pub shake: FlashTimer,
+    /// 直前のtickでの敵の位置 (id→座標)。描画の補間に使う。敵の構造体に
+    /// 持たせず別表にしているのは、当たり判定 (`logic::tick`) も同じ
+    /// 「このtickで動く前の位置」を必要としていて、1か所に置けるため。
+    pub enemy_prev: std::collections::HashMap<u32, (f64, f64)>,
+    /// 今のフレームが直前のtickから次のtickまでのどこにいるか (0..=1)。
+    /// 1.0 なら最新のtickの位置をそのまま描く。
+    pub frame_alpha: f64,
     /// 極光が発火した瞬間に立てる (命中の有無に関わらず)。render.rs はこれが
     /// 有効な間だけレーンの薙ぎ払い帯を描く — 命中フラッシュ (`Enemy::hurt_flash`)
     /// だけでは、敵がいないレーンを薙いでも何も表示されず「発火しているのに
@@ -1337,6 +1447,10 @@ impl EverlightState {
             enemy_bullets: Vec::new(),
             chests: Vec::new(),
             kill_effects: Vec::new(),
+            ember_drops: Vec::new(),
+            growth: 0,
+            growth_level: 0,
+            steered_this_vigil: false,
             loadout: Loadout::default(),
             wave: 1,
             elapsed_ticks: 0,
@@ -1347,6 +1461,7 @@ impl EverlightState {
             halo_tick: 0,
             pending_boons: None,
             queued_boon_rolls: 0,
+            boon_guard_ticks: 0,
             boss_telegraph: None,
             rank: camp.effective_selected_rank(),
             dawn_reached_this_vigil: false,
@@ -1355,11 +1470,16 @@ impl EverlightState {
             kill_count: 0,
             breach_count: 0,
             chest_caught_count: 0,
+            ember_caught_count: 0,
+            boon_open_count: 0,
             boss_spawn_count: 0,
             dawn_count: 0,
             light_hit_count: 0,
             last_light_damage: None,
             lantern_hurt_flash: FlashTimer::new(),
+            shake: FlashTimer::new(),
+            enemy_prev: std::collections::HashMap::new(),
+            frame_alpha: 1.0,
             aurora_flash: FlashTimer::new(),
             aurora_flash_x: lane_center_x(COLUMNS / 2),
             meteor_flash: FlashTimer::new(),
@@ -1377,6 +1497,34 @@ impl EverlightState {
             camp_tab: CampTab::Prepare,
             weapon_detail_modal: None,
         }
+    }
+
+    /// 2つのtickの間を補間した描画位置。
+    fn between(&self, prev: (f64, f64), now: (f64, f64)) -> (f64, f64) {
+        let a = self.frame_alpha;
+        (prev.0 + (now.0 - prev.0) * a, prev.1 + (now.1 - prev.1) * a)
+    }
+
+    pub fn enemy_draw_pos(&self, e: &Enemy) -> (f64, f64) {
+        let now = (e.x, e.y);
+        self.between(self.enemy_prev.get(&e.id).copied().unwrap_or(now), now)
+    }
+
+    pub fn lantern_draw_x(&self) -> f64 {
+        self.between((self.lantern.prev_x, 0.0), (self.lantern.x, 0.0)).0
+    }
+
+    pub fn projectile_draw_pos(&self, p: &Projectile) -> (f64, f64) {
+        self.between(p.prev, (p.x, p.y))
+    }
+
+    pub fn ember_draw_pos(&self, d: &EmberDrop) -> (f64, f64) {
+        self.between(d.prev, (d.x, d.y))
+    }
+
+    /// 毎tick `vel` だけ進むもの (敵弾・宝箱) の描画位置。
+    pub fn drifting_draw_pos(&self, now: (f64, f64), vel: (f64, f64)) -> (f64, f64) {
+        self.between((now.0 - vel.0, now.1 - vel.1), now)
     }
 
     pub fn add_log(&mut self, text: impl Into<String>) {
@@ -1465,13 +1613,12 @@ mod tests {
     }
 
     #[test]
-    fn is_weapon_unlocked_defaults_to_bolt_only() {
+    fn only_the_initial_weapons_start_unlocked_and_free() {
         let camp = CampUpgrades::default();
-        assert!(camp.is_weapon_unlocked(WeaponKind::Bolt));
         for &kind in WeaponKind::all() {
-            if kind != WeaponKind::Bolt {
-                assert!(!camp.is_weapon_unlocked(kind), "{kind:?} はデフォルトでは未解放のはず");
-            }
+            let initial = INITIAL_WEAPONS.contains(&kind);
+            assert_eq!(camp.is_weapon_unlocked(kind), initial, "{kind:?}");
+            assert_eq!(kind.unlock_cost().is_none(), initial, "{kind:?} の unlock_cost が期待と異なる");
         }
     }
 
@@ -1483,13 +1630,6 @@ mod tests {
         assert_eq!(camp.effective_starting_weapon(), WeaponKind::Bolt);
         camp.unlocked_weapons.push(WeaponKind::Meteor);
         assert_eq!(camp.effective_starting_weapon(), WeaponKind::Meteor);
-    }
-
-    #[test]
-    fn only_bolt_has_no_unlock_cost() {
-        for &kind in WeaponKind::all() {
-            assert_eq!(kind.unlock_cost().is_none(), kind == WeaponKind::Bolt, "{kind:?} の unlock_cost が期待と異なる");
-        }
     }
 
     #[test]

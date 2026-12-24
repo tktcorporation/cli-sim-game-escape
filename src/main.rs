@@ -501,7 +501,11 @@ fn main() -> io::Result<()> {
             // Get current timestamp for game time.  Without a high-res clock
             // the game effectively pauses (delta_ticks stays 0), which is
             // acceptable for the rare headless / no-Performance-API case.
-            let delta_ticks = game_time.borrow_mut().update(now_ms().unwrap_or(0.0));
+            let (delta_ticks, frame_alpha) = {
+                let mut clock = game_time.borrow_mut();
+                let ticks = clock.update(now_ms().unwrap_or(0.0));
+                (ticks, clock.alpha())
+            };
 
             let mut state = app_state.borrow_mut();
             // Stamp the frame with the scope of click targets it'll register,
@@ -524,6 +528,7 @@ fn main() -> io::Result<()> {
                     if delta_ticks > 0 {
                         game.tick(delta_ticks);
                     }
+                    game.set_frame_alpha(frame_alpha);
 
                     game.render(f, size, &click_state);
 

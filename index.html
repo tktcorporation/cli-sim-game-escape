@@ -412,8 +412,13 @@
         src.stop(t0 + duration + 0.02);
       }
 
+      // `ember` が続けて鳴った回数と時刻。音程を階段状に上げるのに使う。
+      var EMBER_SCALE = [659, 784, 880, 988, 1175, 1319, 1568, 1760, 1976, 2349];
+      var emberStep = 0;
+      var emberLastAt = -1;
+
       // 音色テーブル。Rust 側からは name でしか指定しないので、ここが
-      // 唯一の音色定義点。汎用 + 購入系 + abyss でカテゴリ分け
+      // 唯一の音色定義点。汎用 + 購入系 + 戦闘 + abyss でカテゴリ分け
       // (metropolis は汎用カテゴリの click/purchase/error を流用)。
       var SOUNDS = {
         // ── 汎用 ──
@@ -441,6 +446,41 @@
           tone(c, 'triangle', 523, 0.08, 0.10, 0.00);
           tone(c, 'triangle', 659, 0.08, 0.10, 0.08);
           tone(c, 'triangle', 784, 0.14, 0.10, 0.16);
+        },
+
+        // ── 汎用フィードバック (特定ゲームに紐付かない) ──
+        // ダメージを受けた/与えた。低音 + 短ノイズで、キャラを問わず使える。
+        damage:   function(c) {
+          tone(c, 'square', 180, 0.08, 0.09);
+          noiseBurst(c, 0.05, 0.045, 500);
+        },
+        // 勝利。4 音上昇アルペジオ。
+        victory:  function(c) {
+          tone(c, 'triangle', 587, 0.08, 0.10, 0.00);
+          tone(c, 'triangle', 740, 0.08, 0.10, 0.08);
+          tone(c, 'triangle', 880, 0.10, 0.10, 0.16);
+          tone(c, 'triangle', 1175, 0.20, 0.12, 0.24);
+        },
+        // 敗北。下降 2 音。
+        defeat:   function(c) {
+          tone(c, 'sawtooth', 330, 0.14, 0.09, 0.00);
+          tone(c, 'sawtooth', 220, 0.20, 0.09, 0.12);
+        },
+
+        // ── 群れを薙ぐゲーム向け ──
+        // 雑魚を砕く音。毎秒何度も鳴るので、短く・小さく・少しずつ音程を散らす。
+        kill: function(c) {
+          var f = 300 + Math.random() * 120;
+          sweep(c, 'triangle', f, f * 0.45, 0.07, 0.05);
+          noiseBurst(c, 0.04, 0.03, 1800);
+        },
+        // 落とし物を拾う音。続けて拾うほど五音音階を上がっていき、間が
+        // 空くと最初の高さへ戻る。
+        ember: function(c) {
+          var now = c.currentTime;
+          emberStep = now - emberLastAt < 0.9 ? Math.min(emberStep + 1, EMBER_SCALE.length - 1) : 0;
+          emberLastAt = now;
+          tone(c, 'sine', EMBER_SCALE[emberStep], 0.09, 0.06);
         },
 
         // ── abyss ──
@@ -487,6 +527,10 @@
         purchase: 18,
         enhance:  [10, 30, 10],
         level_up: [12, 30, 12, 30, 20],
+        // ── 汎用フィードバック ──
+        damage:   30,
+        victory:  [15, 25, 15, 25, 30],
+        defeat:   [40, 60, 40],
         // ── abyss ──
         gacha:       [30, 20, 50],
         hit_hero:    40,
@@ -541,7 +585,8 @@
     // (大文字 J/K)、それ以外 (= マップ領域) なら viewport scroll (j/k) と
     // 動的に振り分ける。Rust 側が `window.metropolisPanelRect` (cell 座標)
     // を毎フレーム書き出し、JS 側はそれと比較する。他ゲーム (abyss など)
-    // は rect を書き出さないので常に j/k フォールバック。
+    // は rect を書き出さないので常に j/k フォールバック。常夜灯は戦場を
+    // `window.everlightSteerRect` として書き出し、なぞる操作に使う。
     //
     // 重要:
     // - mousedown 発火を touchstart→touchend に遅延させたのは、swipe 中に誤って
@@ -606,39 +651,77 @@
       // しきい値は「フレーム遅延の許容」と「ゲーム切替の即時無効化」のバランス。
       var PANEL_RECT_STALE_MS = 500;
 
-      // タッチ位置 (clientX, clientY) が metropolis のパネル領域内かを判定。
-      // rect が無い / stale / `<pre>` が無い場合は false。
-      function isPointInMetropolisPanel(clientX, clientY) {
-        var rect = window.metropolisPanelRect;
-        if (!rect) return false;
+      // Rust 側が書き出した矩形 (cell 座標) を画面の px へ直す。
+      // rect が無い / stale / `<pre>` が無い場合は null。
+      function rectInPixels(rect) {
+        if (!rect) return null;
         var now = (performance && performance.now) ? performance.now() : 0;
         if (typeof rect.updatedAt !== 'number'
             || now - rect.updatedAt > PANEL_RECT_STALE_MS) {
-          return false;
+          return null;
         }
-        var pre = document.querySelector('pre');
-        if (!pre) return false;
-        var pr = pre.getBoundingClientRect();
-        if (pr.width <= 0 || pr.height <= 0) return false;
-        var text = pre.textContent || '';
-        var lines = text.split('\n');
-        var cols = lines[0] ? lines[0].length : 0;
-        var rows = lines.length;
-        if (cols <= 0 || rows <= 0) return false;
+        // 1行が1つの <pre>。全角文字を含む行は文字数がセル数より少ないので、
+        // 最も長い行の文字数を列数とみなす。
+        var pres = document.querySelectorAll('pre');
+        if (pres.length === 0) return null;
+        var pr = pres[0].getBoundingClientRect();
+        if (pr.width <= 0 || pr.height <= 0) return null;
+        var cols = 0;
+        for (var i = 0; i < pres.length; i++) {
+          cols = Math.max(cols, (pres[i].textContent || '').length);
+        }
+        if (cols <= 0) return null;
         var cellW = pr.width / cols;
-        var cellH = pr.height / rows;
-        var col = Math.floor((clientX - pr.left) / cellW);
-        var row = Math.floor((clientY - pr.top) / cellH);
-        return col >= rect.x && col < rect.x + rect.w
-            && row >= rect.y && row < rect.y + rect.h;
+        return {
+          left: pr.left + rect.x * cellW,
+          right: pr.left + (rect.x + rect.w) * cellW,
+          top: pr.top + rect.y * pr.height,
+          bottom: pr.top + (rect.y + rect.h) * pr.height
+        };
+      }
+
+      function isPointInRect(rect, clientX, clientY) {
+        var px = rectInPixels(rect);
+        return !!px && clientX >= px.left && clientX < px.right
+            && clientY >= px.top && clientY < px.bottom;
+      }
+
+      // 常夜灯の戦場 (`window.everlightSteerRect`) で始まった指の動きは、
+      // スワイプ (スクロールキー) ではなく「灯をなぞって動かす操作」にする。
+      // 触れた瞬間と動くたびに指の位置へ mousedown を合成し、以降は通常の
+      // タップと同じ経路でセルへ変換される。
+      //
+      // 高さは触れ始めた位置に固定し、左右は戦場の端で止める。指が戦場から
+      // はみ出しても、灯は端までついてくる。
+      var steering = false;
+      var steerTouchId = null, steerY = 0;
+      function steerTo(clientX) {
+        // 戦場が消えた後 (選択モーダル・夜番の終わり) は送らない。なぞって
+        // いた指が、次に出た画面のボタンを押すのを防ぐ。
+        var field = rectInPixels(window.everlightSteerRect);
+        if (!field) return;
+        var x = Math.min(Math.max(clientX, field.left + 1), field.right - 1);
+        document.dispatchEvent(new MouseEvent('mousedown', {
+          clientX: x, clientY: steerY, button: 0, bubbles: true
+        }));
+      }
+      function findTouch(list, id) {
+        for (var i = 0; i < list.length; i++) if (list[i].identifier === id) return list[i];
+        return null;
       }
 
       document.addEventListener('touchstart', function(e) {
+        // なぞっている最中に手のひらや別の指が触れても、操作を途切れさせない。
+        if (steering && findTouch(e.touches, steerTouchId)) {
+          e.preventDefault();
+          return;
+        }
         if (e.touches.length !== 1) {
           startX = startY = lastY = null;
           isSwipe = false;
           swipeAccum = 0;
           swipeTargetIsPanel = false;
+          steering = false;
           return;
         }
         var t = e.touches[0];
@@ -647,13 +730,25 @@
         lastY = t.clientY;
         isSwipe = false;
         swipeAccum = 0;
-        swipeTargetIsPanel = isPointInMetropolisPanel(t.clientX, t.clientY);
+        swipeTargetIsPanel = isPointInRect(window.metropolisPanelRect, t.clientX, t.clientY);
+        steering = isPointInRect(window.everlightSteerRect, t.clientX, t.clientY);
+        if (steering) {
+          steerTouchId = t.identifier;
+          steerY = t.clientY;
+          steerTo(t.clientX);
+        }
         // ここでは preventDefault しても OK だが、swipe 後の touchend に
         // mousedown を遅延させるため、ここではまだ何もしない。
         e.preventDefault();
       }, { passive: false });
 
       document.addEventListener('touchmove', function(e) {
+        if (steering) {
+          e.preventDefault();
+          var finger = findTouch(e.touches, steerTouchId);
+          if (finger) steerTo(finger.clientX);
+          return;
+        }
         if (startY === null || e.touches.length !== 1) return;
         var t = e.touches[0];
         var dx = Math.abs(t.clientX - startX);
@@ -688,10 +783,11 @@
       }, { passive: false });
 
       document.addEventListener('touchend', function(e) {
+        if (steering && findTouch(e.touches, steerTouchId)) return;
         if (startX === null) return;
         // tap として確定 (swipe してない) → 既存通り synthetic mousedown を発火。
         // swipe だった場合は何もしない (key dispatch は touchmove 内で完了)。
-        if (!isSwipe) {
+        if (!isSwipe && !steering) {
           // iOS の触覚は実ジェスチャ内でしか鳴らないため、合成 mousedown を
           // dispatch する前にこの実 touchend のコールスタックで発火させる。
           iosTapHaptic();
@@ -706,14 +802,27 @@
         isSwipe = false;
         swipeAccum = 0;
         swipeTargetIsPanel = false;
+        steering = false;
       }, { passive: false });
+
+      // マウスでも、ボタンを押したまま動かせば灯がついてくる。
+      var mouseSteering = false;
+      document.addEventListener('mousedown', function(e) {
+        if (!e.isTrusted) return;
+        mouseSteering = isPointInRect(window.everlightSteerRect, e.clientX, e.clientY);
+        if (mouseSteering) steerY = e.clientY;
+      });
+      document.addEventListener('mouseup', function() { mouseSteering = false; });
+      document.addEventListener('mousemove', function(e) {
+        if (mouseSteering && (e.buttons & 1)) steerTo(e.clientX);
+      });
 
       // マウスホイール: デスクトップでも自然にスクロールできるように。
       // ホイール位置が metropolis パネル内なら J/K (panel scroll)、
       // それ以外なら j/k (viewport scroll) を dispatch。
       document.addEventListener('wheel', function(e) {
         if (e.deltaY === 0) return;
-        var inPanel = isPointInMetropolisPanel(e.clientX, e.clientY);
+        var inPanel = isPointInRect(window.metropolisPanelRect, e.clientX, e.clientY);
         var down = e.deltaY > 0;
         var key;
         if (inPanel) {

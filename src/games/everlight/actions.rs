@@ -45,5 +45,22 @@ pub const RETREAT_TO_CAMP: u16 = 7;
 /// レベルアップモーダルの選択肢: action_id = BOON_OPTION_BASE + index (0..3)
 pub const BOON_OPTION_BASE: u16 = 10;
 
-/// 戦場タップ移動 (ClickableGrid, COLUMNS×1): action_id = LANE_CLICK_BASE + lane
-pub const LANE_CLICK_BASE: u16 = 100;
+/// 戦場をタップ・なぞって灯を動かす操作: action_id = STEER_CLICK_BASE + 段。
+///
+/// 戦場の幅を `STEER_STEPS` 段に刻み、触れた位置のx座標をそのままIDに
+/// 載せる。レーン (9本) に丸めると、指でなぞっても灯が隣のレーンへ
+/// 飛び飛びに動き、「指についてくる」感じが出ない。
+pub const STEER_CLICK_BASE: u16 = 100;
+pub const STEER_STEPS: u16 = 100;
+
+/// 戦場の左端からの割合 (0..1) を操作IDへ。
+pub fn steer_action(ratio: f64) -> u16 {
+    let step = (ratio.clamp(0.0, 1.0) * STEER_STEPS as f64) as u16;
+    STEER_CLICK_BASE + step.min(STEER_STEPS - 1)
+}
+
+/// 操作IDを、戦場の左端からの割合 (0..1) へ戻す。範囲外は `None`。
+pub fn steer_ratio(action_id: u16) -> Option<f64> {
+    let step = action_id.checked_sub(STEER_CLICK_BASE)?;
+    (step < STEER_STEPS).then(|| (step as f64 + 0.5) / STEER_STEPS as f64)
+}

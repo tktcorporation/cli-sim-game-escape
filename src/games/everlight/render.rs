@@ -1,7 +1,7 @@
 //! 常夜灯 — 描画 (読み取り専用)。
 //!
 //! 戦場は `ratatui::widgets::canvas::Canvas` + `Marker::Braille` の疑似
-//! ピクセルで連続座標のまま描く。タップ移動は同じ領域に `ClickableGrid` を重ねて
+//! ピクセルで連続座標のまま描く。灯を動かす操作は1列ごとの `Clickable` を重ねて
 //! 実現する — 別DOM要素を生やさず、同じ `<pre>` 上に描画とヒット判定を
 //! 両立させる規約 (ARCHITECTURE.md) に従う。
 
@@ -20,23 +20,33 @@ use crate::canvas_fx;
 use crate::games::GameChoice;
 use crate::input::{is_narrow_layout, ClickState};
 use crate::theme;
-use crate::widgets::{Clickable, ClickableGrid, ClickableList, ScrollableTab, TabBar};
+use crate::widgets::{Clickable, ClickableList, ScrollableTab, TabBar};
 
 use super::actions;
 use super::logic;
 use super::state::{
     BoonKind, CampTab, CampUpgrades, EnemyKind, EverlightState, LanternType, Phase, WeaponKind,
-    BREACH_Y, COLUMNS, ENEMY_BULLET_RADIUS, KILL_EFFECT_TICKS, LANE_HALF_WIDTH, LANTERN_Y, SPAWN_Y,
-    WORLD_H, WORLD_W,
+    growth_needed, AIM_HALF_WIDTH, BREACH_Y, CHEST_FALL_SPEED,
+    EMBER_FADE_TICKS, ENEMY_BULLET_RADIUS, KILL_EFFECT_TICKS, LANE_HALF_WIDTH, LANTERN_Y,
+    SHAKE_TICKS, SPAWN_Y, WORLD_H, WORLD_W,
 };
 
 /// 燠火の色。情景パネルの熾火 (`render_camp_ambience`) と拠点画面の点描
 /// 区切り (`ember_divider_line`) で共有し、「地の炎」の質感を両方に一貫させる。
 const EMBER_COLOR: Color = Color::Rgb(120, 90, 40);
 
+/// 残り火と、それを拾って伸びる育ちゲージの色。拾った物がどこへ溜まるかを
+/// 色だけで結びつける。
+const GROWTH_COLOR: Color = Color::Rgb(255, 150, 60);
+
 pub fn render(state: &EverlightState, f: &mut Frame, area: Rect, click_state: &Rc<RefCell<ClickState>>) {
     match state.phase {
-        Phase::Camp => render_camp(state, f, area, click_state),
+        Phase::Camp => {
+            // 夜番が終わった瞬間に指を離していないことがある。戦場の矩形を
+            // 残すと、なぞり続けた指が拠点の購入欄を次々に押してしまう。
+            clear_steer_rect();
+            render_camp(state, f, area, click_state)
+        }
         Phase::Vigil => render_vigil(state, f, area, click_state),
     }
 }
@@ -129,9 +139,9 @@ fn render_header(state: &EverlightState, f: &mut Frame, area: Rect, click_state:
         .title(" 常夜灯 ");
     let inner = block.inner(area);
     // 撤退ボタンは灯/波数などの可変長テキストと同じ行に重ね描きしない。
-    // 専用の3行目を空けておき、そこへオーバーレイすることで、灯の残量が
+    // 幅の決まっている3行目 (灯の育ち) の右端に置くことで、灯の残量が
     // 3桁になったりダメージポップアップが出た時に文字が欠けるのを防ぐ。
-    let widget = Paragraph::new(vec![Line::from(line1), line2, Line::from("")]).block(block);
+    let widget = Paragraph::new(vec![Line::from(line1), line2, growth_gauge_line(state, inner.width)]).block(block);
     f.render_widget(widget, area);
 
     if inner.width >= 4 && inner.height >= 3 {
@@ -140,6 +150,21 @@ fn render_header(state: &EverlightState, f: &mut Frame, area: Rect, click_state:
         let mut cs = click_state.borrow_mut();
         Clickable::new(para, actions::RETREAT_TO_CAMP).render(f, retreat_area, &mut cs);
     }
+}
+
+/// 灯の育ちのゲージ。残り火を拾うと伸び、満ちると強化を1つ選べる。
+/// 右端の撤退ボタンのぶんを空けて、残り幅いっぱいに伸ばす。
+fn growth_gauge_line(state: &EverlightState, inner_width: u16) -> Line<'static> {
+    const RETREAT_RESERVED: u16 = 6;
+    let label = format!("Lv{} ", state.growth_level + 1);
+    let width = inner_width.saturating_sub(RETREAT_RESERVED + label.len() as u16) as usize;
+    let ratio = (state.growth as f64 / growth_needed(state.growth_level) as f64).clamp(0.0, 1.0);
+    let filled = (ratio * width as f64).round() as usize;
+    Line::from(vec![
+        Span::styled(label, Style::default().fg(GROWTH_COLOR)),
+        Span::styled("━".repeat(filled), Style::default().fg(GROWTH_COLOR)),
+        Span::styled("━".repeat(width - filled), Style::default().fg(Color::Rgb(60, 45, 30))),
+    ])
 }
 
 fn battlefield_block(is_narrow: bool) -> Block<'static> {
@@ -179,22 +204,17 @@ fn render_battlefield(state: &EverlightState, f: &mut Frame, area: Rect, click_s
     let inner = block.inner(area);
 
     if inner.width > 0 && inner.height > 0 {
-        let cell_w = (inner.width / COLUMNS as u16).max(1);
         let mut cs = click_state.borrow_mut();
-        ClickableGrid::new(COLUMNS, 1, actions::LANE_CLICK_BASE, cell_w)
-            .with_cell_height(inner.height)
-            .register_targets(area, &block, &mut cs, 0);
-
-        // inner.width が COLUMNS (9) で割り切れない時、床除算した cell_w
-        // では右端に余りぶんの列が残り、どのレーンのクリック領域にも
-        // 属さずタップが無反応になる。最終レーンの領域を、余りぶんも
-        // 含めて右端まで確実に覆うよう見えない当たり判定を重ねる
-        // (後から登録した方が優先されるルールを利用する)。
-        let covered = cell_w * COLUMNS as u16;
-        if covered < inner.width {
-            let remainder_area = Rect::new(inner.x + covered, inner.y, inner.width - covered, inner.height);
-            let last_lane_action = actions::LANE_CLICK_BASE + COLUMNS as u16 - 1;
-            Clickable::new(Block::default(), last_lane_action).render(f, remainder_area, &mut cs);
+        // 選択モーダルの裏では登録しない。なぞっていた指がモーダルの上を
+        // 通っても、灯も選択肢も動かないようにする。
+        let steerable = state.pending_boons.is_none();
+        export_steer_rect_to_js(steerable.then_some(inner));
+        if steerable {
+            for col in 0..inner.width {
+                let ratio = (col as f64 + 0.5) / inner.width as f64;
+                let column = Rect::new(inner.x + col, inner.y, 1, inner.height);
+                Clickable::new(Block::default(), actions::steer_action(ratio)).render(f, column, &mut cs);
+            }
         }
     }
 
@@ -204,36 +224,44 @@ fn render_battlefield(state: &EverlightState, f: &mut Frame, area: Rect, click_s
     } else {
         0.0
     };
-    let lantern_radius = 2.0 + light_ratio * 1.6;
+    let dots = DotScale::new(inner);
+    let lantern_x = state.lantern_draw_x();
     let lantern_color = if state.lantern_hurt_flash.is_active() { Color::White } else { Color::LightYellow };
-    let lantern_glow = canvas_fx::filled_ellipse_points(
-        state.lantern.x,
-        world_to_canvas_y(LANTERN_Y),
-        lantern_radius,
-        lantern_radius,
-        0.8,
-    );
+    // 灯は残量に応じて縮み、わずかに揺らぐ。
+    let flicker = (state.elapsed_ticks as f64 * 0.9).sin() * 0.25;
+    let lantern_glow =
+        dots.blob(lantern_x, world_to_canvas_y(LANTERN_Y), 2.6 + light_ratio * 1.8 + flicker);
 
+    // 敵は当たり判定に近い大きさで描く。光の柱の外にいる敵は闇に沈ませ、
+    // 「照らさないと撃てない」ことを色で伝える。
     let mut enemy_groups: Vec<(Vec<(f64, f64)>, Color)> = Vec::new();
     for kind in ENEMY_KINDS {
-        let pts: Vec<(f64, f64)> = state
-            .enemies
-            .iter()
-            .filter(|e| e.kind == kind)
-            .flat_map(|e| {
-                let r = (e.kind.radius() * 0.55).max(0.5);
-                canvas_fx::filled_ellipse_points(e.x, world_to_canvas_y(e.y), r, r, 0.9)
-            })
-            .collect();
-        if !pts.is_empty() {
-            enemy_groups.push((pts, kind.color()));
+        let (mut lit, mut shaded) = (Vec::new(), Vec::new());
+        for e in state.enemies.iter().filter(|e| e.kind == kind && !e.hurt_flash.is_active()) {
+            let (x, y) = state.enemy_draw_pos(e);
+            let body = dots.creature(x, world_to_canvas_y(y), kind.radius() * ENEMY_DRAW_SCALE);
+            if (x - lantern_x).abs() <= AIM_HALF_WIDTH + kind.radius() {
+                lit.extend(body);
+            } else {
+                shaded.extend(body);
+            }
+        }
+        if !shaded.is_empty() {
+            enemy_groups.push((shaded, in_the_dark(kind.color())));
+        }
+        if !lit.is_empty() {
+            enemy_groups.push((lit, kind.color()));
         }
     }
+    // 命中した敵は1tickだけ全身が白く光る。
     let hurt_points: Vec<(f64, f64)> = state
         .enemies
         .iter()
         .filter(|e| e.hurt_flash.is_active())
-        .map(|e| (e.x, world_to_canvas_y(e.y)))
+        .flat_map(|e| {
+            let (x, y) = state.enemy_draw_pos(e);
+            dots.creature(x, world_to_canvas_y(y), e.kind.radius() * ENEMY_DRAW_SCALE)
+        })
         .collect();
 
     let mut projectile_groups: Vec<(Vec<(f64, f64)>, Color)> = Vec::new();
@@ -243,7 +271,10 @@ fn render_battlefield(state: &EverlightState, f: &mut Frame, area: Rect, click_s
             .projectiles
             .iter()
             .filter(|p| p.color == color)
-            .map(|p| (p.x, world_to_canvas_y(p.y)))
+            .flat_map(|p| {
+                let (x, y) = state.projectile_draw_pos(p);
+                dots.tracer(x, world_to_canvas_y(y), p.vx, p.vy)
+            })
             .collect();
         if !pts.is_empty() {
             projectile_groups.push((pts, color));
@@ -253,21 +284,32 @@ fn render_battlefield(state: &EverlightState, f: &mut Frame, area: Rect, click_s
     let chest_pts: Vec<(f64, f64)> = state
         .chests
         .iter()
-        .flat_map(|c| canvas_fx::filled_ellipse_points(c.x, world_to_canvas_y(c.y), 1.6, 1.6, 0.9))
+        .flat_map(|c| {
+            let (x, y) = state.drifting_draw_pos((c.x, c.y), (0.0, CHEST_FALL_SPEED));
+            dots.blob(x, world_to_canvas_y(y), 2.4)
+        })
         .collect();
 
-    // 敵を討った位置に一瞬だけ残す小さな爆破演出。`ticks_left`が
-    // `KILL_EFFECT_TICKS`から0へ減るのに合わせてリングを広げ、消える瞬間に
-    // 最大サイズになる「弾けた」見た目にする。
-    const KILL_EFFECT_MIN_RADIUS: f64 = 0.6;
-    const KILL_EFFECT_MAX_RADIUS: f64 = 2.6;
-    let kill_effect_pts: Vec<(f64, f64)> = state
+    // 残り火。消える直前は明滅して「急げ」を伝える。
+    let ember_pts: Vec<(f64, f64)> = state
+        .ember_drops
+        .iter()
+        .filter(|d| d.caught || d.rest_ticks > EMBER_FADE_TICKS || d.rest_ticks % 4 < 2)
+        .flat_map(|d| {
+            let (x, y) = state.ember_draw_pos(d);
+            dots.blob(x, world_to_canvas_y(y), 1.4)
+        })
+        .collect();
+
+    // 討った敵は、その色の破片になって飛び散る。大きい敵ほど破片が多く
+    // 遠くまで飛ぶので、何を倒したかが見分けられる。
+    let burst_groups: Vec<(Vec<(f64, f64)>, Color)> = state
         .kill_effects
         .iter()
-        .flat_map(|e| {
-            let progress = 1.0 - (e.ticks_left as f64 / KILL_EFFECT_TICKS as f64);
-            let radius = KILL_EFFECT_MIN_RADIUS + (KILL_EFFECT_MAX_RADIUS - KILL_EFFECT_MIN_RADIUS) * progress;
-            canvas_fx::ring_points(e.x, world_to_canvas_y(e.y), radius, 0.6)
+        .map(|e| {
+            let elapsed = (KILL_EFFECT_TICKS - e.ticks_left.min(KILL_EFFECT_TICKS)) as f64 + state.frame_alpha;
+            let progress = (elapsed / (KILL_EFFECT_TICKS + 1) as f64).clamp(0.0, 1.0);
+            (dots.burst(e.x, world_to_canvas_y(e.y), e.radius, progress), e.color)
         })
         .collect();
 
@@ -275,7 +317,8 @@ fn render_battlefield(state: &EverlightState, f: &mut Frame, area: Rect, click_s
         .enemy_bullets
         .iter()
         .flat_map(|b| {
-            canvas_fx::filled_ellipse_points(b.x, world_to_canvas_y(b.y), ENEMY_BULLET_RADIUS, ENEMY_BULLET_RADIUS, 0.9)
+            let (x, y) = state.drifting_draw_pos((b.x, b.y), (b.vx, b.vy));
+            dots.blob(x, world_to_canvas_y(y), ENEMY_BULLET_RADIUS)
         })
         .collect();
 
@@ -357,7 +400,7 @@ fn render_battlefield(state: &EverlightState, f: &mut Frame, area: Rect, click_s
 
     // 光輪は近接の常時判定武器で、Aurora同様に実体弾を撃たない。判定半径
     // (`halo_radius`) そのままのリングを常時描き、周回する光点で「回転して
-    // いる」ことを視覚的に伝える。常時リングは常に現在の`lantern.x`を
+    // いる」ことを視覚的に伝える。常時リングは常に灯の描画位置を
     // 追従してよい (発火位置ではなく「今の判定範囲」を示すものなので)。
     //
     // Aurora の `aurora_flash` のような「発火した瞬間だけ光る」演出は
@@ -371,7 +414,7 @@ fn render_battlefield(state: &EverlightState, f: &mut Frame, area: Rect, click_s
     // 存在と強化 (半径の拡大) を伝えるのに十分な視覚フィードバックになる。
     let halo_visual = state.loadout.weapon(WeaponKind::Halo).map(|w| {
         let radius = w.halo_radius();
-        let cx = state.lantern.x;
+        let cx = lantern_x;
         let cy = world_to_canvas_y(LANTERN_Y);
         let ring = canvas_fx::ring_points(cx, cy, radius, 0.2);
         const SPARK_COUNT: usize = 3;
@@ -387,9 +430,10 @@ fn render_battlefield(state: &EverlightState, f: &mut Frame, area: Rect, click_s
         (ring, sparks)
     });
 
+    let (shake_x, shake_y) = shake_offset(state);
     let canvas = Canvas::default()
-        .x_bounds([0.0, WORLD_W])
-        .y_bounds([0.0, WORLD_H])
+        .x_bounds([shake_x, WORLD_W + shake_x])
+        .y_bounds([shake_y, WORLD_H + shake_y])
         .marker(Marker::Braille)
         .paint(move |ctx| {
             for &(x1, y1, x2, y2) in &telegraph_lines {
@@ -420,8 +464,11 @@ fn render_battlefield(state: &EverlightState, f: &mut Frame, area: Rect, click_s
             if !hurt_points.is_empty() {
                 ctx.draw(&Points { coords: &hurt_points, color: Color::White });
             }
-            if !kill_effect_pts.is_empty() {
-                ctx.draw(&Points { coords: &kill_effect_pts, color: Color::Red });
+            for (pts, color) in &burst_groups {
+                ctx.draw(&Points { coords: pts, color: *color });
+            }
+            if !ember_pts.is_empty() {
+                ctx.draw(&Points { coords: &ember_pts, color: GROWTH_COLOR });
             }
             if let Some((_, sparks)) = &halo_visual {
                 if !sparks.is_empty() {
@@ -444,15 +491,26 @@ fn render_battlefield(state: &EverlightState, f: &mut Frame, area: Rect, click_s
         .block(block);
     f.render_widget(canvas, area);
 
-    // ログのポップ表示 (無い間は操作ヒントを常設表示する)。
+    paint_light_pillar(f, inner, lantern_x, light_ratio);
+
+    // ログのポップ表示。
     if inner.height > 0 {
-        let toast_area = Rect::new(inner.x, inner.y, inner.width, 1);
-        let (text, style) = match state.visible_log() {
-            Some(msg) => (msg.to_string(), Style::default().fg(Color::Black).bg(Color::LightYellow)),
-            None => ("タップで灯を移動".to_string(), Style::default().fg(Color::DarkGray)),
-        };
-        let para = Paragraph::new(Line::from(Span::styled(format!(" {text} "), style))).alignment(Alignment::Center);
-        f.render_widget(para, toast_area);
+        if let Some(msg) = state.visible_log() {
+            let toast_area = Rect::new(inner.x, inner.y, inner.width, 1);
+            let style = Style::default().fg(Color::Black).bg(Color::LightYellow);
+            let para = Paragraph::new(Line::from(Span::styled(format!(" {msg} "), style))).alignment(Alignment::Center);
+            f.render_widget(para, toast_area);
+        }
+    }
+
+    // 操作の合図。灯のすぐ上に左右の矢印を添え、一度動かしたら消える。
+    if inner.height > 6 && !state.steered_this_vigil {
+        let lantern_row = (LANTERN_Y / WORLD_H * inner.height as f64) as u16;
+        let hint_area = Rect::new(inner.x, inner.y + lantern_row.saturating_sub(3), inner.width, 1);
+        let gap = if state.elapsed_ticks % 10 < 5 { " " } else { "  " };
+        let hint = format!("◀{gap}なぞって動かす{gap}▶");
+        let para = Paragraph::new(Span::styled(hint, Style::default().fg(Color::White))).alignment(Alignment::Center);
+        f.render_widget(para, hint_area);
     }
 
     // 装備アイコン行 (最下段)。
@@ -465,6 +523,199 @@ fn render_battlefield(state: &EverlightState, f: &mut Frame, area: Rect, click_s
             f.render_widget(para, loadout_area);
         }
     }
+}
+
+/// 敵を当たり判定の半径に対してどれだけの大きさで描くか。弾にも太さがあり、
+/// 実際に当たるのは半径より少し外側なので、その見た目に合わせて大きめに描く。
+const ENEMY_DRAW_SCALE: f64 = 1.3;
+
+/// Brailleの1点とワールド座標の対応。
+///
+/// 戦場の縦横比は端末の形で変わるため、ワールド座標の円をそのまま描くと
+/// 縦か横に潰れる。点の数で形を決めてからワールド座標へ戻すことで、どの
+/// 画面でも丸いものが丸く見える。
+#[derive(Clone, Copy)]
+struct DotScale {
+    /// ワールド1単位あたりの点の数。
+    x: f64,
+    y: f64,
+}
+
+impl DotScale {
+    fn new(inner: Rect) -> Self {
+        Self {
+            x: (inner.width.max(1) as f64 * 2.0) / WORLD_W,
+            y: (inner.height.max(1) as f64 * 4.0) / WORLD_H,
+        }
+    }
+
+    /// ワールド単位の半径を、面積を保ったまま点の半径へ直す。
+    fn radius(self, world_radius: f64) -> f64 {
+        (world_radius * (self.x * self.y).sqrt()).max(0.5)
+    }
+
+    fn offset(self, cx: f64, cy: f64, dx: f64, dy: f64) -> (f64, f64) {
+        (cx + dx / self.x, cy + dy / self.y)
+    }
+
+    fn disc(self, cx: f64, cy: f64, r: f64, keep: impl Fn(f64, f64) -> bool) -> Vec<(f64, f64)> {
+        let reach = r.ceil() as i32;
+        let mut pts = Vec::new();
+        for iy in -reach..=reach {
+            for ix in -reach..=reach {
+                let (dx, dy) = (ix as f64, iy as f64);
+                if dx * dx + dy * dy <= r * r + 0.3 && keep(dx, dy) {
+                    pts.push(self.offset(cx, cy, dx, dy));
+                }
+            }
+        }
+        pts
+    }
+
+    fn blob(self, cx: f64, cy: f64, world_radius: f64) -> Vec<(f64, f64)> {
+        self.disc(cx, cy, self.radius(world_radius), |_, _| true)
+    }
+
+    /// 魔物の体。目が入る大きさなら2つの穴を開け、ただの丸と区別する。
+    fn creature(self, cx: f64, cy: f64, world_radius: f64) -> Vec<(f64, f64)> {
+        let r = self.radius(world_radius);
+        if r < 2.4 {
+            return self.disc(cx, cy, r, |_, _| true);
+        }
+        let eye_x = (r * 0.42).round().max(1.0);
+        let eye_h = (r * 0.3).max(0.5);
+        self.disc(cx, cy, r, |dx, dy| (dx.abs() - eye_x).abs() > 0.4 || (dy + r * 0.15).abs() > eye_h)
+    }
+
+    /// 弾。進む向きへ尾を引かせ、点ではなく光の筋に見せる。
+    fn tracer(self, x: f64, y: f64, vx: f64, vy: f64) -> Vec<(f64, f64)> {
+        const TAIL: usize = 5;
+        let (dx, dy) = (vx * self.x, -vy * self.y);
+        let len = (dx * dx + dy * dy).sqrt();
+        if len <= f64::EPSILON {
+            return vec![(x, y)];
+        }
+        (0..TAIL).map(|i| self.offset(x, y, -dx / len * i as f64, -dy / len * i as f64)).collect()
+    }
+
+    /// 飛び散る破片。`progress` 0→1 で外へ広がりながら減っていく。
+    fn burst(self, cx: f64, cy: f64, world_radius: f64, progress: f64) -> Vec<(f64, f64)> {
+        let r = self.radius(world_radius);
+        let shards = 6 + (r * 2.0) as usize;
+        let eased = 1.0 - (1.0 - progress).powi(2);
+        let mut pts = Vec::new();
+        for i in 0..shards {
+            // 破片ごとに寿命と速さをずらす。乱数を使わないのは、同じ破片が
+            // フレームごとに別の場所へ飛ばないようにするため。
+            let vary = ((i * 7 + 3) % 5) as f64 / 4.0;
+            if progress > 0.55 + vary * 0.45 {
+                continue;
+            }
+            let angle = std::f64::consts::TAU * (i as f64 + vary * 0.6) / shards as f64;
+            let reach = r * 0.4 + (r * 1.3 + 3.0) * eased * (0.6 + vary * 0.4);
+            let (dx, dy) = (angle.cos() * reach, angle.sin() * reach);
+            pts.push(self.offset(cx, cy, dx, dy));
+            if progress < 0.5 {
+                pts.push(self.offset(cx, cy, dx * 0.8, dy * 0.8));
+            }
+        }
+        pts
+    }
+}
+
+/// 灯が削れた瞬間に戦場を揺らすずれ (ワールド単位)。揺れは残りtickと共に
+/// 収まる。
+fn shake_offset(state: &EverlightState) -> (f64, f64) {
+    let left = state.shake.ticks_left().min(SHAKE_TICKS) as f64;
+    if left <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let strength = 2.4 * left / SHAKE_TICKS as f64;
+    let phase = (state.elapsed_ticks as f64 + state.frame_alpha) * 5.0;
+    (phase.sin() * strength, (phase * 1.7).cos() * strength * 0.6)
+}
+
+fn rgb_of(color: Color) -> (u8, u8, u8) {
+    match color {
+        Color::Rgb(r, g, b) => (r, g, b),
+        Color::Red => (205, 49, 49),
+        Color::LightRed => (241, 76, 76),
+        Color::Green => (13, 188, 121),
+        Color::LightGreen => (35, 209, 139),
+        Color::Yellow => (229, 229, 16),
+        Color::LightYellow => (245, 245, 67),
+        Color::Blue => (36, 114, 200),
+        Color::LightBlue => (59, 142, 234),
+        Color::Magenta => (188, 63, 188),
+        Color::LightMagenta => (214, 112, 214),
+        Color::Cyan => (17, 168, 205),
+        Color::LightCyan => (41, 184, 219),
+        Color::White => (229, 229, 229),
+        _ => (150, 150, 150),
+    }
+}
+
+/// 光の柱の外にいる時の色。
+fn in_the_dark(color: Color) -> Color {
+    let (r, g, b) = rgb_of(color);
+    let dim = |c: u8| (c as f64 * 0.42 + 12.0) as u8;
+    Color::Rgb(dim(r), dim(g), dim(b))
+}
+
+/// 灯の真上に立つ光の柱を、セルの背景色で塗る。自動照準の武器が届くのは
+/// この柱の中だけ (`AIM_HALF_WIDTH`) なので、塗る幅を判定の幅と一致させる。
+/// 明るさは数段に丸める — 連続値だとセルごとに別の色になり、ブラウザ側で
+/// 更新するDOMが無駄に増える。
+fn paint_light_pillar(f: &mut Frame, inner: Rect, lantern_x: f64, light_ratio: f64) {
+    const STEPS: f64 = 12.0;
+    let buf = f.buffer_mut();
+    let glow = 0.65 + 0.35 * light_ratio;
+    for row in 0..inner.height {
+        let depth = (row as f64 + 0.5) / inner.height as f64;
+        for col in 0..inner.width {
+            let x = (col as f64 + 0.5) / inner.width as f64 * WORLD_W;
+            let off = (x - lantern_x).abs() / AIM_HALF_WIDTH;
+            if off > 1.0 {
+                continue;
+            }
+            let level = (0.38 + 0.62 * depth * depth) * (1.0 - 0.35 * off * off) * glow;
+            let level = (level * STEPS).round() / STEPS;
+            let tint = |full: f64| (full * level) as u8;
+            buf[(inner.x + col, inner.y + row)].set_bg(Color::Rgb(tint(104.0), tint(80.0), tint(34.0)));
+        }
+    }
+}
+
+/// 戦場の領域 (cell座標) を `window.everlightSteerRect` へ書き出す。
+/// index.html のタッチ処理は、この中で始まった指の動きをスワイプではなく
+/// 「灯をなぞって動かす操作」として扱う。`None` は「いまは動かせない」。`updatedAt` を載せるのは
+/// metropolis の `metropolisPanelRect` と同じ理由で、別の画面へ移った後の
+/// 古い矩形を無視させるため。
+#[cfg(target_arch = "wasm32")]
+fn export_steer_rect_to_js(area: Option<Rect>) {
+    use js_sys::{Object, Reflect};
+    use web_sys::wasm_bindgen::JsValue;
+    let Some(win) = web_sys::window() else { return };
+    let Some(area) = area else {
+        let _ = Reflect::set(&win, &"everlightSteerRect".into(), &JsValue::NULL);
+        return;
+    };
+    let now_ms = win.performance().map(|p| p.now()).unwrap_or(0.0);
+    let obj = Object::new();
+    let _ = Reflect::set(&obj, &"x".into(), &JsValue::from(area.x));
+    let _ = Reflect::set(&obj, &"y".into(), &JsValue::from(area.y));
+    let _ = Reflect::set(&obj, &"w".into(), &JsValue::from(area.width));
+    let _ = Reflect::set(&obj, &"h".into(), &JsValue::from(area.height));
+    let _ = Reflect::set(&obj, &"updatedAt".into(), &JsValue::from(now_ms));
+    let _ = Reflect::set(&win, &"everlightSteerRect".into(), &obj);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn export_steer_rect_to_js(_area: Option<Rect>) {}
+
+/// 戦場が画面から消える時に呼び、なぞる操作を直ちに無効にする。
+pub fn clear_steer_rect() {
+    export_steer_rect_to_js(None);
 }
 
 fn loadout_summary_text(state: &EverlightState) -> String {
@@ -535,20 +786,7 @@ fn render_boon_modal(state: &EverlightState, f: &mut Frame, area: Rect, click_st
     };
 
     let modal_w = area.width.saturating_sub(2).max(1);
-    let modal_h = area.height.min(3 * options.len() as u16 + 5);
-    let modal_area = Rect::new(
-        area.x + (area.width.saturating_sub(modal_w)) / 2,
-        area.y + (area.height.saturating_sub(modal_h)) / 2,
-        modal_w,
-        modal_h,
-    );
-
     let mut cl = ClickableList::new();
-    cl.push(Line::from(""));
-    cl.push(Line::from(Span::styled(
-        " 宝箱を見つけた！強化を選ぼう",
-        Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD),
-    )));
     cl.push(Line::from(""));
 
     for (i, opt) in options.iter().enumerate() {
@@ -568,6 +806,14 @@ fn render_boon_modal(state: &EverlightState, f: &mut Frame, area: Rect, click_st
         cl.push(Line::from(""));
     }
 
+    // 長い説明は狭い画面で折り返すので、折り返した後の行数で高さを決める。
+    let modal_h = (cl.visual_height(modal_w.saturating_sub(2)) + 2).min(area.height);
+    let modal_area = Rect::new(
+        area.x + (area.width.saturating_sub(modal_w)) / 2,
+        area.y + (area.height.saturating_sub(modal_h)) / 2,
+        modal_w,
+        modal_h,
+    );
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(Color::LightYellow))
@@ -1608,7 +1854,13 @@ mod tests {
 
         let mut state = EverlightState::new();
         logic::start_vigil(&mut state);
-        state.kill_effects.push(KillEffect { x: state.lantern.x, y: 30.0, ticks_left: KILL_EFFECT_TICKS });
+        state.kill_effects.push(KillEffect {
+            x: state.lantern.x,
+            y: 30.0,
+            ticks_left: KILL_EFFECT_TICKS,
+            color: Color::Gray,
+            radius: 3.2,
+        });
         render_to_test_backend(&state, 40, 30);
         render_to_test_backend(&state, 100, 30);
     }
@@ -1692,7 +1944,7 @@ mod tests {
 
         let layout = compute_vigil_layout(Rect::new(0, 0, 60, 30));
         let modal_w = layout.battlefield.width.saturating_sub(2).max(1);
-        let modal_h = layout.battlefield.height.min(3 * 3 + 5);
+        let modal_h = layout.battlefield.height.min(3 * 3 + 3);
         let modal_area = Rect::new(
             layout.battlefield.x + (layout.battlefield.width.saturating_sub(modal_w)) / 2,
             layout.battlefield.y + (layout.battlefield.height.saturating_sub(modal_h)) / 2,
@@ -1732,27 +1984,71 @@ mod tests {
     }
 
     #[test]
-    fn tap_in_remainder_column_still_hits_the_last_lane() {
-        // 40幅はCOLUMNS(9)で割り切れない (40/9=4余り4)。床除算した
-        // cell_wだけで登録すると右端4列がどのレーンにも属さずタップ
-        // 無反応になっていた (すり抜けバグの回帰テスト)。
+    fn every_battlefield_column_steers_to_its_own_position() {
         let mut state = EverlightState::new();
         logic::start_vigil(&mut state);
-        let cs = Rc::new(RefCell::new(ClickState::new()));
-        cs.borrow_mut().terminal_cols = 40;
-        cs.borrow_mut().terminal_rows = 30;
+        for width in [33, 40, 100] {
+            let cs = render_to_test_backend_with_click_state(&state, width, 30);
+            let field = battlefield_block(is_narrow_layout(width))
+                .inner(compute_vigil_layout(Rect::new(0, 0, width, 30)).battlefield);
+            let mut last = -1.0;
+            for col in field.x..field.x + field.width {
+                let hit = cs.borrow().hit_test(col, field.y + field.height / 2);
+                let ratio = hit.and_then(actions::steer_ratio).expect("戦場のどの列に触れても灯が動く");
+                assert!(ratio > last, "幅{width}の列{col}が隣と同じ位置へ動かしている");
+                last = ratio;
+            }
+        }
+    }
+
+    #[test]
+    fn steering_is_disabled_behind_the_boon_modal() {
+        use super::super::state::{BoonKind, BoonOption};
+
+        let mut state = EverlightState::new();
+        logic::start_vigil(&mut state);
+        state.pending_boons = Some([BoonOption { kind: BoonKind::InstantHeal }; 3]);
+        let cs = render_to_test_backend_with_click_state(&state, 40, 30);
+        let steerable = (0..30).any(|row| {
+            (0..40).any(|col| cs.borrow().hit_test(col, row).and_then(actions::steer_ratio).is_some())
+        });
+        assert!(!steerable);
+    }
+
+    #[test]
+    fn light_pillar_covers_exactly_the_aiming_width() {
+        let mut state = EverlightState::new();
+        logic::start_vigil(&mut state);
         let mut terminal = Terminal::new(TestBackend::new(40, 30)).unwrap();
-        terminal
-            .draw(|f| {
-                render(&state, f, f.area(), &cs);
-            })
-            .unwrap();
-        // 戦場右端ぎりぎり (x=39) は余り列に入るはず。
-        let hit = cs.borrow().hit_test(39, 15);
-        assert_eq!(
-            hit,
-            Some(actions::LANE_CLICK_BASE + COLUMNS as u16 - 1),
-            "右端の余り列も最終レーンのタップとして扱われるはず"
-        );
+        let cs = Rc::new(RefCell::new(ClickState::new()));
+        terminal.draw(|f| render(&state, f, f.area(), &cs)).unwrap();
+        let field = battlefield_block(true).inner(compute_vigil_layout(Rect::new(0, 0, 40, 30)).battlefield);
+        let row = field.y + field.height / 2;
+        for col in 0..field.width {
+            let x = (col as f64 + 0.5) / field.width as f64 * WORLD_W;
+            let lit = terminal.backend().buffer()[(field.x + col, row)].bg != Color::Reset;
+            assert_eq!(lit, (x - state.lantern.x).abs() <= AIM_HALF_WIDTH, "列{col}");
+        }
+    }
+
+    /// 戦闘の途中経過を文字で出す。`--ignored --nocapture` で実行する。
+    #[test]
+    #[ignore]
+    fn dump_vigil_frames() {
+        let mut state = EverlightState::new();
+        logic::start_vigil(&mut state);
+        for step in 0..8 {
+            for _ in 0..40 {
+                if state.pending_boons.is_some() {
+                    state.boon_guard_ticks = 0;
+                    logic::choose_boon(&mut state, 0);
+                }
+                logic::tick_n(&mut state, 1);
+            }
+            let mut terminal = Terminal::new(TestBackend::new(33, 42)).unwrap();
+            let cs = Rc::new(RefCell::new(ClickState::new()));
+            terminal.draw(|f| render(&state, f, f.area(), &cs)).unwrap();
+            eprintln!("── {}秒\n{}", (step + 1) * 4, crate::tui_inspect::buffer_text(terminal.backend().buffer()));
+        }
     }
 }

@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 
 #[cfg(any(target_arch = "wasm32", test))]
-use super::state::{CampUpgrades, EverlightState, LanternType, WeaponKind};
+use super::state::{CampUpgrades, EverlightState, LanternType, WeaponKind, INITIAL_WEAPONS};
 
 /// セーブデータのフォーマットバージョン。フィールド追加時にインクリメントすること。
 #[cfg(any(target_arch = "wasm32", test))]
@@ -52,9 +52,9 @@ struct GameSave {
     /// 第1夜へ戻ってしまう。
     selected_rank: u32,
     /// 解放済み武器の `WeaponKind::save_id()` 一覧。旧セーブ (フィールド
-    /// 無し) は空Vecで読み込まれるが、`apply_save` 側で「光弾のみ解放」
-    /// (`CampUpgrades::default()`相当) へ補正する — 空Vecのまま扱うと
-    /// 光弾すら使えない状態になってしまう。
+    /// 無し) は空Vecで読み込まれるが、`apply_save` 側で「最初の武器のみ
+    /// 解放」(`INITIAL_WEAPONS`) へ補正する — 空Vecのまま扱うと使える武器が
+    /// 1つも無い状態になってしまう。
     unlocked_weapon_ids: Vec<u8>,
     /// 夜番開始時の初期武器 (`WeaponKind::save_id()`)。デフォルト0=光弾は
     /// 旧セーブの欠損値としても自然に成立する。
@@ -91,7 +91,7 @@ fn apply_save(state: &mut EverlightState, save: &GameSave) {
     state.ember = save.ember;
     state.best_wave = save.best_wave;
     state.best_survival_ticks = save.best_survival_ticks;
-    // 旧セーブ (フィールド無し→空Vec) は「光弾のみ解放」のデフォルトへ
+    // 旧セーブ (フィールド無し→空Vec) は「最初の武器のみ解放」のデフォルトへ
     // 補正する。未知のidは将来のバージョン間往復を安全にするため無視し、
     // 重複idも1件に畳む (手動編集されたセーブが同じ武器を複数回タップ
     // 対象として登録してしまわないようにするため)。
@@ -103,10 +103,11 @@ fn apply_save(state: &mut EverlightState, save: &GameSave) {
             }
         }
     }
-    if !unlocked_weapons.contains(&WeaponKind::Bolt) {
-        // 光弾は常に無料解放済みという不変条件を、手動編集されたセーブ
-        // からの復元でも保つ。`WeaponKind::all()` と同じ先頭順にしておく。
-        unlocked_weapons.insert(0, WeaponKind::Bolt);
+    // 最初から使える武器は、保存された一覧に無くても必ず解放済みにする。
+    for kind in INITIAL_WEAPONS.into_iter().rev() {
+        if !unlocked_weapons.contains(&kind) {
+            unlocked_weapons.insert(0, kind);
+        }
     }
     let starting_weapon = WeaponKind::from_save_id(save.starting_weapon_id).unwrap_or(WeaponKind::Bolt);
     let lantern_type = LanternType::from_save_id(save.lantern_type_id).unwrap_or(LanternType::Steady);
@@ -210,7 +211,8 @@ mod tests {
         original.camp.extra_weapon_slot_level = 1;
         original.camp.max_unlocked_rank = 3;
         original.camp.selected_rank = 2;
-        original.camp.unlocked_weapons = vec![WeaponKind::Bolt, WeaponKind::Spray, WeaponKind::Chain];
+        original.camp.unlocked_weapons =
+            vec![WeaponKind::Bolt, WeaponKind::Halo, WeaponKind::Spray, WeaponKind::Chain];
         original.camp.starting_weapon = WeaponKind::Chain;
         original.camp.lantern_type = LanternType::Warden;
         original.rng_state = 999_999;
@@ -246,7 +248,7 @@ mod tests {
     }
 
     #[test]
-    fn unlocked_weapon_ids_missing_bolt_gets_bolt_prepended_and_deduped() {
+    fn unlocked_weapon_ids_missing_the_initial_weapons_get_them_prepended_and_deduped() {
         // 手動編集や将来のバージョン間往復で、Bolt(id=0)を含まない/idが
         // 重複したセーブが来ても、光弾は必ず含まれ・重複は1件に畳まれる
         // ことを保証する。
@@ -260,8 +262,8 @@ mod tests {
 
         assert_eq!(
             restored.camp.unlocked_weapons,
-            vec![WeaponKind::Bolt, WeaponKind::Spray],
-            "光弾が先頭に補われ、散光の重複は1件に畳まれるはず"
+            vec![WeaponKind::Bolt, WeaponKind::Halo, WeaponKind::Spray],
+            "最初の武器が先頭に補われ、散光の重複は1件に畳まれるはず"
         );
     }
 
@@ -307,7 +309,11 @@ mod tests {
             restored.camp.selected_rank, 1,
             "旧セーブにselected_rankが無くても範囲内(1)へ補正されるはず"
         );
-        assert_eq!(restored.camp.unlocked_weapons, vec![WeaponKind::Bolt], "旧セーブでは光弾のみ解放済みになるはず");
+        assert_eq!(
+            restored.camp.unlocked_weapons,
+            INITIAL_WEAPONS.to_vec(),
+            "旧セーブでは最初の武器のみ解放済みになるはず"
+        );
         assert_eq!(restored.camp.starting_weapon, WeaponKind::Bolt);
         assert_eq!(restored.camp.lantern_type, LanternType::Steady);
     }

@@ -9,16 +9,21 @@ use ratzilla::ratatui::style::Color;
 use crate::effects::FlashTimer;
 
 use super::state::{
-    BoonKind, BoonOption, BossTelegraph, CampUpgrades, Chest, Enemy, EnemyBullet, EnemyKind,
-    EverlightState, KillEffect, Lantern, LanternType, Loadout, OwnedPassive, OwnedWeapon, PassiveKind,
-    Phase, Projectile, WeaponKind, BOSS_EVERY_N_WAVES, BREACH_Y, CHEST_BASE_CATCH_RADIUS,
-    CHEST_FALL_SPEED, COLUMNS, ELITE_BASE_INTERVAL_TICKS, EVOLUTION_PASSIVE_THRESHOLD,
-    KILL_EFFECT_TICKS, LANE_HALF_WIDTH, LANTERN_MOVE_UNITS_PER_TICK, LANTERN_Y, MAX_LEVEL, SPAWN_Y,
+    growth_needed, BoonKind, BoonOption, BossTelegraph, CampUpgrades, Chest, EmberDrop, Enemy,
+    EnemyBullet, EnemyKind, EverlightState, KillEffect, Lantern, LanternType, Loadout, OwnedPassive,
+    OwnedWeapon, PassiveKind, Phase, Projectile, WeaponKind, AIM_HALF_WIDTH, BOON_GUARD_TICKS,
+    BOSS_EVERY_N_WAVES, BREACH_Y, CHEST_BASE_CATCH_RADIUS, CHEST_FALL_SPEED, COLUMNS,
+    ELITE_BASE_INTERVAL_TICKS, EMBER_BASE_CATCH_RADIUS, EMBER_FALL_SPEED, EMBER_PULL_SPEED,
+    EMBER_REST_TICKS, EMBER_REST_Y, EVOLUTION_PASSIVE_THRESHOLD, KILL_EFFECT_TICKS, LANE_HALF_WIDTH,
+    LANTERN_MOVE_UNITS_PER_TICK, LANTERN_Y, MAX_EMBER_DROPS, MAX_LEVEL, SHAKE_TICKS, SPAWN_Y,
     WAVE_DURATION_TICKS, WORLD_H, WORLD_W,
 };
 
 const PROJECTILE_SPEED: f64 = 9.0;
 const SPRAY_SPREAD_RAD: f64 = 1.3;
+/// 段階が上がって増えた光弾の列の間隔。敵の当たり判定より広く取り、増えた
+/// 列が隣の敵にも届くようにする。
+const BOLT_ROW_SPACING: f64 = 5.0;
 /// 波光の蛇行の振幅 (ワールド単位、`wave_origin.0`からの最大変位)。
 /// `LANE_HALF_WIDTH` (5.0) を上回るため、隣接レーンまではみ出して進む。
 const WAVE_AMPLITUDE: f64 = 6.0;
@@ -107,6 +112,7 @@ pub fn tick(state: &mut EverlightState) {
         e.ticks_left = e.ticks_left.saturating_sub(1);
         e.ticks_left > 0
     });
+    state.shake.tick(1);
     decay_damage_display(&mut state.last_light_damage);
     if state.log_display_ticks > 0 {
         state.log_display_ticks -= 1;
@@ -115,8 +121,11 @@ pub fn tick(state: &mut EverlightState) {
     // 拠点にいる間、またはレベルアップ選択待ちの間はここで止める
     // (モーダルを開いたまま敵に押し切られる理不尽を避ける)。
     if state.phase != Phase::Vigil || state.pending_boons.is_some() {
+        state.boon_guard_ticks = state.boon_guard_ticks.saturating_sub(1);
+        settle_motion(state);
         return;
     }
+    remember_positions(state);
 
     state.elapsed_ticks += 1;
     update_wave(state);
@@ -126,8 +135,9 @@ pub fn tick(state: &mut EverlightState) {
     // 敵自身もこのtickで動くため、命中判定 (move_and_resolve_projectiles)
     // では移動前の位置を敵ごとの相対運動の基準として使う。召喚された個体も
     // このtick中に動いてよいので、スナップショットは召喚の後に取る。
-    let enemy_prev_positions: std::collections::HashMap<u32, (f64, f64)> =
-        state.enemies.iter().map(|e| (e.id, (e.x, e.y))).collect();
+    // 描画の補間も同じ表を読む (`EverlightState::enemy_draw_pos`)。
+    state.enemy_prev.clear();
+    state.enemy_prev.extend(state.enemies.iter().map(|e| (e.id, (e.x, e.y))));
     move_enemies(state);
     resolve_breaches(state);
     resolve_ranged_attacks(state);
@@ -138,16 +148,36 @@ pub fn tick(state: &mut EverlightState) {
 
     let damage_mult = effective_damage_mult(state);
     fire_weapons(state, damage_mult);
-    move_and_resolve_projectiles(state, &enemy_prev_positions);
+    move_and_resolve_projectiles(state);
 
+    move_ember_drops(state);
     move_chests(state);
     resolve_chest_catch(state);
+    grow_lantern(state);
     resolve_boss_telegraph(state);
 
     if state.lantern.light <= 0 {
         state.lantern.light = 0;
         end_vigil(state);
     }
+}
+
+/// このtickで動く前の位置を控える。描画が2つのtickの間を補間するのに使う。
+fn remember_positions(state: &mut EverlightState) {
+    state.lantern.prev_x = state.lantern.x;
+    for p in &mut state.projectiles {
+        p.prev = (p.x, p.y);
+    }
+    for d in &mut state.ember_drops {
+        d.prev = (d.x, d.y);
+    }
+}
+
+/// 盤面が止まっている間 (強化選択中など) は「直前」と「今」を揃える。
+/// 揃えないと、止まっているはずの敵や弾が補間のぶんだけ行き来して震える。
+fn settle_motion(state: &mut EverlightState) {
+    remember_positions(state);
+    state.enemy_prev.clear();
 }
 
 fn decay_damage_display(display: &mut Option<(i32, u32)>) {
@@ -181,30 +211,43 @@ pub fn milestone_wave(rank: u32) -> u32 {
 /// escalationが始まった後、1波ごとに乗算される係数。
 const POST_MILESTONE_GROWTH_PER_WAVE: f64 = 1.09;
 
-/// 波とランクから、`milestone_wave` で頭打ちになる線形部分 (+12%/波) の
-/// 難易度倍率を出す。マイルストーンを越えても値はここで固定され、
-/// これ以上は伸びない — 敵の移動速度 (`move_enemies`) はこちらだけを
-/// 参照する。HPの指数関数的escalationまで速度に流用すると、遠くの敵が
-/// 1tickで防衛線まで到達する「反応不可能な瞬間死」が発生してしまうため。
-fn wave_linear_difficulty(wave: u32, rank: u32) -> f64 {
-    let ramp_wave = milestone_wave(rank);
-    let linear_wave = wave.min(ramp_wave);
-    let base = 1.0 + linear_wave.saturating_sub(1) as f64 * 0.12;
-    let rank_mult = 1.0 + rank.saturating_sub(1) as f64 * 0.35;
-    base * rank_mult
+/// 難易度倍率の土台。波の伸びはランクの最終波 (`milestone_wave`) で止まる。
+fn capped_waves_passed(wave: u32, rank: u32) -> f64 {
+    wave.min(milestone_wave(rank)).saturating_sub(1) as f64
 }
 
-/// 波とランクの両方から敵HPの難易度倍率を出す。`milestone_wave` までは
-/// `wave_linear_difficulty` のまま、そこを越えて夜番を続けた場合だけ
-/// 指数関数的に跳ね上げる — 拠点の恒久強化 (`power_level` 等) は上限なく
-/// 積み上げられるため、線形のままだと「十分強化すればマイルストーンの
-/// 先もいつまでも進める」状態になってしまう。
-fn wave_difficulty(wave: u32, rank: u32) -> f64 {
-    let ramp_wave = milestone_wave(rank);
-    let overflow_waves = wave.saturating_sub(ramp_wave);
-    let escalation = POST_MILESTONE_GROWTH_PER_WAVE.powi(overflow_waves as i32);
-    wave_linear_difficulty(wave, rank) * escalation
+fn rank_difficulty_mult(rank: u32) -> f64 {
+    1.0 + rank.saturating_sub(1) as f64 * 0.35
 }
+
+/// 敵の移動速度の倍率。HPより緩く伸ばし、マイルストーンを越えたら固定する。
+/// HPと同じ伸び方にすると、後半の敵が目で追えない速さになり、遠くの敵が
+/// 1tickで防衛線まで届く「反応できない終わり方」になってしまう。
+fn wave_speed_mult(wave: u32, rank: u32) -> f64 {
+    (1.0 + capped_waves_passed(wave, rank) * WAVE_SPEED_GROWTH) * rank_difficulty_mult(rank)
+}
+const WAVE_SPEED_GROWTH: f64 = 0.08;
+
+/// 波とランクの両方から敵HPの難易度倍率を出す。
+///
+/// 序盤は緩く、`HP_RAMP_WAVE` から急になる折れ線で、`milestone_wave` を
+/// 越えて夜番を続けた場合だけ指数関数的に跳ね上げる。
+///   - 序盤が緩いのは、鬼火を1、2発で砕ける状態を最初の数波は保つため。
+///     強化の引きが悪くても「撃てば砕ける」気持ちよさが先に来る。
+///   - 途中から急になるのは、装備が揃う速さに見合う硬さにするため。
+///   - 最後が指数なのは、拠点の恒久強化に上限が無く、折れ線のままだと
+///     十分強化すればどこまでも進めてしまうため。
+fn wave_difficulty(wave: u32, rank: u32) -> f64 {
+    let passed = capped_waves_passed(wave, rank);
+    let ramped = (passed - (HP_RAMP_WAVE - 1) as f64).max(0.0);
+    let base = 1.0 + (passed - ramped) * WAVE_HP_GROWTH_EARLY + ramped * WAVE_HP_GROWTH_LATE;
+    let overflow_waves = wave.saturating_sub(milestone_wave(rank));
+    let escalation = POST_MILESTONE_GROWTH_PER_WAVE.powi(overflow_waves as i32);
+    base * rank_difficulty_mult(rank) * escalation
+}
+const HP_RAMP_WAVE: u32 = 5;
+const WAVE_HP_GROWTH_EARLY: f64 = 0.12;
+const WAVE_HP_GROWTH_LATE: f64 = 0.50;
 
 /// ランクが上がるほど討伐報酬 (残光) も伸びる — 高ランクは危険だが
 /// 実入りも良い、というリスク/リターンの牽引力。
@@ -247,13 +290,18 @@ fn update_wave(state: &mut EverlightState) {
 
 pub fn set_lantern_target_lane(state: &mut EverlightState, lane: usize) {
     let lane = lane.min(COLUMNS - 1);
-    if state.lantern.target_lane == lane {
-        return;
-    }
-    state.lantern.target_lane = lane;
-    // 迎撃の主操作。画面の灯移動だけでは「押した感」が薄いので、
-    // レーン変更の瞬間だけログで手応えを返す（同じレーンの再タップは黙る）。
-    state.add_log(format!("灯を路{}へ向けた", lane + 1));
+    steer_lantern_to(state, super::state::lane_center_x(lane));
+}
+
+/// 灯の行き先を戦場上の任意のxへ向ける。指でなぞる操作の入口。
+///
+/// 動いたことは灯と光の柱そのものが見せるので、ログは出さない — なぞる間
+/// 毎フレーム呼ばれるため、文字を出すと肝心の知らせが流れてしまう。
+pub fn steer_lantern_to(state: &mut EverlightState, x: f64) {
+    let x = x.clamp(0.0, WORLD_W);
+    state.lantern.target_x = x;
+    state.lantern.target_lane = lane_index_of(x);
+    state.steered_this_vigil = true;
 }
 
 pub fn nudge_lantern(state: &mut EverlightState, delta: i32) {
@@ -263,7 +311,7 @@ pub fn nudge_lantern(state: &mut EverlightState, delta: i32) {
 }
 
 fn move_lantern(state: &mut EverlightState) {
-    let target_x = super::state::lane_center_x(state.lantern.target_lane);
+    let target_x = state.lantern.target_x;
     let dx = target_x - state.lantern.x;
     let max_step =
         LANTERN_MOVE_UNITS_PER_TICK * state.loadout.move_speed_mult() * state.camp.lantern_type.move_speed_mult();
@@ -276,11 +324,23 @@ fn move_lantern(state: &mut EverlightState) {
 
 // ── 湧き ───────────────────────────────────────────────────────
 
-fn spawn_interval_ticks(wave: u32) -> u32 {
-    let base = 26i32;
-    let reduced = base - (wave as i32 - 1);
-    reduced.max(6) as u32
+/// 通常湧きの速さ (1tickあたりの体数を1000倍した値)。
+///
+/// 1体ずつ順に来る密度だと、撃つ相手がいつも1体しか居ないので「どこへ
+/// 動くか」が決まりきってしまう。左右に散った敵と燻る残り火を同時に見せて
+/// 初めて、灯の行き先が選択になるため、第1波から常に数体が居る速さにする。
+///
+/// 増え方は2乗で、装備が揃うほど押し寄せる数も増える。波ごとの増分を
+/// 一定にすると、序盤は苦しく、装備が揃った中盤以降は画面が空く。
+/// ある波で急に倍になる段差も「そこで必ず終わる壁」になるので作らない。
+fn spawn_rate_milli(wave: u32) -> u32 {
+    let w = wave.saturating_sub(1);
+    (SPAWN_RATE_BASE + w * SPAWN_RATE_LINEAR + w * w * SPAWN_RATE_SQUARE).min(SPAWN_RATE_MAX)
 }
+const SPAWN_RATE_BASE: u32 = 110;
+const SPAWN_RATE_LINEAR: u32 = 40;
+const SPAWN_RATE_SQUARE: u32 = 8;
+const SPAWN_RATE_MAX: u32 = 2000;
 
 /// 新しい敵種を「数値インフレ」ではなく「新しい状況」として導入する
 /// wave帯の下限。単純に敵を差し替えるのではなく既存の枠に加える形で
@@ -300,26 +360,18 @@ const SPLITTER_MIN_WAVE: u32 = 16;
 const SPRAY_SHIELDED_MIN_WAVE: u32 = 18;
 const AURORA_SHIELDED_MIN_WAVE: u32 = 24;
 
-/// 通常湧きの1回あたりの同時湧き数がこのwaveから増え始める。
-/// `spawn_interval_ticks` の間隔短縮は第21波前後で下限に達し頭打ちに
-/// なるため、それ以降も物量そのものが伸び続けるようこちらで補う。
-///
-/// `spawn_interval_ticks` 自体の間隔短縮 (base値) は意図的に触っていない
-/// — シミュレーターで検証したところ、そちらは全waveへ均等に効くため
-/// 数tick詰めるだけでも序盤の生存に直結し、平均到達波数を大きく崩す
-/// (`survival_balance_report`)。この3定数はwaveが進んでから初めて効き
-/// 始めるため、序盤の難易度を変えずに後半の物量だけ底上げできる。
-const SWARM_RAMP_WAVE: u32 = 9;
-const SWARM_WAVE_STEP: u32 = 4;
+/// 通常湧きがこのwaveから塊になり始める。湧く速さ (`spawn_rate_milli`) は
+/// 変えずに一度に出る数だけを増やし、「ぱらぱら来る」から「群れで
+/// 押し寄せる」へ質感を変えていく。
+const SWARM_RAMP_WAVE: u32 = 2;
+const SWARM_WAVE_STEP: u32 = 3;
 /// `COLUMNS` (9) 未満という制約の上限いっぱい (8) まで引き上げている。
 const SWARM_MAX_BATCH: u32 = 8;
 // `spawn_enemies` はbatch分のレーンを `% COLUMNS` で割り当てるため、上限が
 // COLUMNS以上だと同一tick内で同じレーンに複数体が重なってしまう。
 const _: () = assert!(SWARM_MAX_BATCH < COLUMNS as u32);
 
-/// 通常湧き1回で同時に湧く敵の数。waveが進むほど「間隔を詰める」だけ
-/// でなく「一度に出てくる数」自体も増やし、後半にかけて画面が
-/// 賑やかになっていく体感を作る。
+/// 通常湧き1回で同時に湧く敵の数。
 fn regular_spawn_batch_size(wave: u32) -> u32 {
     let extra = wave.saturating_sub(SWARM_RAMP_WAVE) / SWARM_WAVE_STEP;
     (1 + extra).min(SWARM_MAX_BATCH)
@@ -329,10 +381,10 @@ fn regular_spawn_batch_size(wave: u32) -> u32 {
 /// 候補が増える — 数字が伸びるだけでなく対応すべき状況そのものが
 /// 増えていく体感を作る。
 fn regular_spawn_table(wave: u32) -> Vec<(EnemyKind, u32)> {
-    // 既存3種の重み (15/30/55) は元の確率をそのまま保つ — 新種は「既存の
+    // 1発で砕ける鬼火を主役にし、数発かかる石鬼を時々混ぜる。新種は「既存の
     // 枠を削って割り込む」のではなく「新しい選択肢が追加される」形で
     // 合流させ、序盤 (wave帯未解禁) のバランスを変えない。
-    let mut table = vec![(EnemyKind::Swarmling, 15u32), (EnemyKind::Husk, 30), (EnemyKind::Wisp, 55)];
+    let mut table = vec![(EnemyKind::Swarmling, 12u32), (EnemyKind::Husk, 18), (EnemyKind::Wisp, 70)];
     if wave >= SNIPER_MIN_WAVE {
         table.push((EnemyKind::Sniper, 15));
     }
@@ -404,24 +456,23 @@ fn spawn_enemies(state: &mut EverlightState) {
 
     state.elite_progress += 1;
     let elite_interval = ELITE_BASE_INTERVAL_TICKS
-        .saturating_sub(state.wave.saturating_sub(1) * 2)
-        .max(60);
+        .saturating_sub(state.wave.saturating_sub(1) * 6)
+        .max(120);
     if state.elite_progress >= elite_interval {
         state.elite_progress = 0;
         let lane = rng_below(&mut state.rng_state, COLUMNS as u32) as usize;
         spawn_enemy_at(state, EnemyKind::Elite, lane);
     }
 
-    state.spawn_progress += 1;
-    let interval = spawn_interval_ticks(state.wave);
-    if state.spawn_progress >= interval {
-        state.spawn_progress = 0;
+    state.spawn_progress += spawn_rate_milli(state.wave);
+    if state.spawn_progress >= regular_spawn_batch_size(state.wave) * 1000 {
         let table = regular_spawn_table(state.wave);
         let picked = pick_weighted(state, &table);
         // 羽虫は元々3体一斉湧きの群れ敵なので、wave由来のbatchがそれを
         // 下回っても3体を下限として保証する。
         let swarmling_floor = if picked == EnemyKind::Swarmling { 3 } else { 1 };
         let batch = regular_spawn_batch_size(state.wave).max(swarmling_floor);
+        state.spawn_progress = state.spawn_progress.saturating_sub(batch * 1000);
         let base_lane = rng_below(&mut state.rng_state, COLUMNS as u32) as usize;
         for offset in 0..batch as usize {
             let lane = (base_lane + offset) % COLUMNS;
@@ -509,7 +560,7 @@ const BOSS_BOB_ANGULAR_STEP: f64 = 0.15;
 const BOSS_BOB_PHASE_ID_SCALE: f64 = 0.7;
 
 fn move_enemies(state: &mut EverlightState) {
-    let diff = wave_linear_difficulty(state.wave, state.rank);
+    let diff = wave_speed_mult(state.wave, state.rank);
     let lantern_x = state.lantern.x;
     let elapsed_ticks = state.elapsed_ticks as f64;
     for enemy in state.enemies.iter_mut() {
@@ -586,6 +637,7 @@ fn resolve_ranged_attacks(state: &mut EverlightState) {
     state.light_hit_count += hits;
     state.lantern.light -= total_damage;
     state.lantern_hurt_flash.trigger(3);
+    state.shake.trigger(SHAKE_TICKS);
     state.last_light_damage = Some((total_damage, 6));
     state.add_log(format!("狙撃者の一撃で灯が{total_damage}削れた"));
 }
@@ -727,6 +779,7 @@ fn move_and_resolve_enemy_bullets(state: &mut EverlightState) {
     state.light_hit_count += hits;
     state.lantern.light -= total_damage;
     state.lantern_hurt_flash.trigger(3);
+    state.shake.trigger(SHAKE_TICKS);
     state.last_light_damage = Some((total_damage, 6));
     if let Some(kind) = last_source {
         state.add_log(format!("{}の弾で灯が{total_damage}削れた", kind.name()));
@@ -738,7 +791,6 @@ fn resolve_breaches(state: &mut EverlightState) {
     let lantern_x = state.lantern.x;
     let mut total_damage = 0i32;
     let mut breach_count = 0u32;
-    let mut last_kind: Option<EnemyKind> = None;
     state.enemies.retain(|e| {
         if e.y >= BREACH_Y {
             let base = e.kind.contact_damage();
@@ -749,7 +801,6 @@ fn resolve_breaches(state: &mut EverlightState) {
             let dmg = if in_lantern_lane { (base / 2).max(1) } else { base };
             total_damage += dmg;
             breach_count += 1;
-            last_kind = Some(e.kind);
             false
         } else {
             true
@@ -762,10 +813,8 @@ fn resolve_breaches(state: &mut EverlightState) {
     state.light_hit_count += breach_count;
     state.lantern.light -= total_damage;
     state.lantern_hurt_flash.trigger(3);
+    state.shake.trigger(SHAKE_TICKS);
     state.last_light_damage = Some((total_damage, 6));
-    if let Some(kind) = last_kind {
-        state.add_log(format!("{}が防衛線を突破！灯が{}削れた", kind.name(), total_damage));
-    }
 }
 
 // ── 討伐処理の共通ヘルパー ─────────────────────────────────────────
@@ -803,9 +852,16 @@ fn apply_kills(state: &mut EverlightState, kills: Vec<KillInfo>) {
     let ember_mult = ember_reward_mult(state.rank);
     let mut split_spawns: Vec<(f64, f64)> = Vec::new();
     for k in &kills {
-        state.ember += ((k.kind.ember_reward() as f64) * ember_mult).round() as u32;
+        let ember = ((k.kind.ember_reward() as f64) * ember_mult).round() as u32;
+        drop_embers(state, k, ember);
         state.kill_count += 1;
-        state.kill_effects.push(KillEffect { x: k.x, y: k.y, ticks_left: KILL_EFFECT_TICKS });
+        state.kill_effects.push(KillEffect {
+            x: k.x,
+            y: k.y,
+            ticks_left: KILL_EFFECT_TICKS,
+            color: k.kind.color(),
+            radius: k.kind.radius(),
+        });
         if k.kind.drops_chest() {
             state.chests.push(Chest { x: k.x, y: k.y });
         }
@@ -820,12 +876,45 @@ fn apply_kills(state: &mut EverlightState, kills: Vec<KillInfo>) {
     for (x, y) in split_spawns {
         spawn_enemy_at_xy(state, EnemyKind::Swarmling, x, y);
     }
-    if kills.len() == 1 {
-        state.add_log(format!("{}を討った", kills[0].kind.name()));
-    } else {
-        state.add_log(format!("{}体を討った", kills.len()));
+    // 雑魚の討伐は破片と音で返す。文字に残すのは、宝箱を落とす相手だけ。
+    if let Some(k) = kills.iter().find(|k| k.kind.drops_chest()) {
+        state.add_log(format!("{}を討った", k.kind.name()));
     }
     maybe_trigger_dawn(state, &kills);
+}
+
+/// 1個の残り火に載せる育ちの上限個数。大物ほど多くの残り火を撒き、拾い
+/// 集める時間そのものをご褒美にする。
+const MAX_EMBERS_PER_KILL: u32 = 10;
+
+/// 討った敵の残り火を撒く。個数 = その敵で進む育ちの量なので、「拾った数」と
+/// 「ゲージの伸び」が一致して見える。残光は個数で等分し、端数は先頭に載せる。
+fn drop_embers(state: &mut EverlightState, kill: &KillInfo, ember: u32) {
+    let count = kill.kind.growth_reward().clamp(1, MAX_EMBERS_PER_KILL);
+    // 上限まで散らばっている時は、新しい粒を増やさず最後に落ちた粒へまとめる。
+    // 捨てると、敵が最も多い終盤のボスの報酬が丸ごと消える。
+    if state.ember_drops.len() + count as usize > MAX_EMBER_DROPS {
+        if let Some(last) = state.ember_drops.last_mut() {
+            last.ember += ember;
+            last.growth += count;
+            last.rest_ticks = EMBER_REST_TICKS;
+        }
+        return;
+    }
+    for i in 0..count {
+        let share = ember / count + if i == 0 { ember % count } else { 0 };
+        let spread = if count == 1 { 0.0 } else { i as f64 / (count - 1) as f64 - 0.5 };
+        state.ember_drops.push(EmberDrop {
+            x: kill.x,
+            y: kill.y,
+            prev: (kill.x, kill.y),
+            vx: spread * 2.4,
+            ember: share,
+            growth: 1,
+            rest_ticks: EMBER_REST_TICKS,
+            caught: false,
+        });
+    }
 }
 
 /// この夜番でランクのマイルストーン波の最終ボスを初めて討った瞬間、
@@ -855,19 +944,23 @@ fn maybe_trigger_dawn(state: &mut EverlightState, kills: &[KillInfo]) {
 
 // ── 発砲・弾 ────────────────────────────────────────────────────
 
-/// 光弾の自動照準先を選ぶ。精鋭/魔王 (宝箱を落とす個体) がいれば
+/// 光の柱 (`AIM_HALF_WIDTH`) の中から、自動照準先を選ぶ。柱の外の敵は、
+/// どれだけ近くても狙わない — 灯を動かして柱に入れることがプレイヤーの仕事。
+/// 柱の中に精鋭/魔王 (宝箱を落とす個体) がいれば
 /// 最もHPが少ない = 倒しやすい個体を優先して確実に討伐へつなげる —
 /// 精鋭は移動が遅いため「防衛線に近い順」で選ぶと足の速い雑魚に埋もれて
 /// 万年後回しにされ、宝箱もレベルアップも一向に発生しなくなってしまう。
 /// 精鋭/魔王がいない間は、防衛線に最も近い (=最も差し迫った) 敵へ
 /// 自動照準して安全網として働く。
 fn pick_bolt_target(state: &EverlightState) -> Option<(f64, f64)> {
-    if let Some(e) = state.enemies.iter().filter(|e| e.kind.drops_chest()).min_by_key(|e| e.hp) {
+    let lit = |e: &&Enemy| (e.x - state.lantern.x).abs() <= AIM_HALF_WIDTH + e.kind.radius();
+    if let Some(e) = state.enemies.iter().filter(lit).filter(|e| e.kind.drops_chest()).min_by_key(|e| e.hp) {
         return Some((e.x, e.y));
     }
     state
         .enemies
         .iter()
+        .filter(lit)
         .max_by(|a, b| a.y.partial_cmp(&b.y).unwrap_or(std::cmp::Ordering::Equal))
         .map(|e| (e.x, e.y))
 }
@@ -886,6 +979,7 @@ fn make_projectile(x: f64, damage: i32, pierce: u32, vx: f64, vy: f64, color: Co
     Projectile {
         x,
         y: LANTERN_Y,
+        prev: (x, LANTERN_Y),
         vx,
         vy,
         damage,
@@ -983,15 +1077,19 @@ fn fire_weapons(state: &mut EverlightState, damage_mult: f64) {
 
         match kind {
             WeaponKind::Bolt => {
-                // 灯のレーンに固定せず、防衛線に最も近い敵へ自動照準する
-                // — 「装備が薄い序盤でも最低限の安全網になる」信頼できる
-                // 単体火力という光弾の役割を成立させるための設計判断。
-                // (灯の位置そのものを活かす面制圧は散光/極光/光輪が担う)
+                // 光の柱の中だけを自動照準する。柱に入れさえすれば当たる
+                // ので細かく合わせる必要は無いが、どこを照らすかは
+                // プレイヤーが決める。
                 let (vx, vy) = match pick_bolt_target(state) {
                     Some((tx, ty)) => aim_velocity(lantern_x, LANTERN_Y, tx, ty, PROJECTILE_SPEED),
                     None => (0.0, -PROJECTILE_SPEED),
                 };
-                new_projectiles.push(make_projectile(lantern_x, damage, pierce, vx, vy, kind.color(), kind));
+                let count = state.loadout.weapons[i].projectile_count();
+                for p in 0..count {
+                    let offset = (p as f64 - (count - 1) as f64 / 2.0) * BOLT_ROW_SPACING;
+                    let x = lantern_x + offset;
+                    new_projectiles.push(make_projectile(x, damage, pierce, vx, vy, kind.color(), kind));
+                }
             }
             WeaponKind::Spray => {
                 // シナジー「共鳴」: 光輪を同時装備していると1発増える。
@@ -1275,13 +1373,13 @@ fn segment_hits_circle_at(start: (f64, f64), end: (f64, f64), center: (f64, f64)
 /// (移動前位置が無いと `segment_hits_circle_at` によるすり抜け対策ができない
 /// ため、移動と命中判定は分離せずここで一体にしている)
 ///
-/// `enemy_prev_positions` はこのtickで敵が動く前の位置 (id→(x,y))。敵も
+/// `state.enemy_prev` はこのtickで敵が動く前の位置 (id→(x,y))。敵も
 /// 高waveでは1tickに数ワールド単位動くため、弾の経路だけを敵の移動後
 /// (静止した) 位置に対してスイープすると、両者が同tick中にすれ違う
 /// ケースを見逃す。弾と敵それぞれの始点・終点から相対運動の線分を作り、
 /// それを原点中心の円と交わるか判定することで、両者の移動をまとめて
 /// 考慮する。
-fn move_and_resolve_projectiles(state: &mut EverlightState, enemy_prev_positions: &std::collections::HashMap<u32, (f64, f64)>) {
+fn move_and_resolve_projectiles(state: &mut EverlightState) {
     let projectiles = std::mem::take(&mut state.projectiles);
     let mut surviving = Vec::with_capacity(projectiles.len());
 
@@ -1313,7 +1411,7 @@ fn move_and_resolve_projectiles(state: &mut EverlightState, enemy_prev_positions
                 continue;
             }
             let hit_dist = enemy.kind.radius() + proj.radius;
-            let enemy_prev = enemy_prev_positions.get(&enemy.id).copied().unwrap_or((enemy.x, enemy.y));
+            let enemy_prev = state.enemy_prev.get(&enemy.id).copied().unwrap_or((enemy.x, enemy.y));
             let rel_start = (start.0 - enemy_prev.0, start.1 - enemy_prev.1);
             let rel_end = (end.0 - enemy.x, end.1 - enemy.y);
             if let Some(t) = segment_hits_circle_at(rel_start, rel_end, (0.0, 0.0), hit_dist) {
@@ -1358,6 +1456,56 @@ fn move_and_resolve_projectiles(state: &mut EverlightState, enemy_prev_positions
     apply_kills(state, kills);
 }
 
+// ── 残り火と灯の育ち ───────────────────────────────────────────────
+
+/// 残り火を落とし、灯の近くのものを吸い寄せ、届いたものを拾う。
+fn move_ember_drops(state: &mut EverlightState) {
+    let lantern_x = state.lantern.x;
+    let radius = EMBER_BASE_CATCH_RADIUS + state.loadout.magnet_radius_bonus();
+    let (mut ember, mut growth, mut caught) = (0u32, 0u32, 0u32);
+    state.ember_drops.retain_mut(|d| {
+        let (dx, dy) = (lantern_x - d.x, LANTERN_Y - d.y);
+        let dist = dx.hypot(dy);
+        if d.caught || dist <= radius {
+            d.caught = true;
+            if dist <= EMBER_PULL_SPEED {
+                ember += d.ember;
+                growth += d.growth;
+                caught += 1;
+                return false;
+            }
+            d.x += dx / dist * EMBER_PULL_SPEED;
+            d.y += dy / dist * EMBER_PULL_SPEED;
+            return true;
+        }
+        if d.y < EMBER_REST_Y {
+            d.y = (d.y + EMBER_FALL_SPEED).min(EMBER_REST_Y);
+            d.x = (d.x + d.vx).clamp(0.0, WORLD_W);
+            return true;
+        }
+        d.rest_ticks = d.rest_ticks.saturating_sub(1);
+        d.rest_ticks > 0
+    });
+    state.ember += ember;
+    state.growth += growth;
+    state.ember_caught_count += caught;
+}
+
+/// 育ちが満ちていれば強化を1つ選ばせる。一度に2段ぶん溜まっていても、
+/// 選択が閉じた次のtickでまた開くので取りこぼさない。
+fn grow_lantern(state: &mut EverlightState) {
+    let needed = growth_needed(state.growth_level);
+    // 伸ばせる物が残っていなければ開かない。残光の埋め草だけが並ぶ選択を
+    // 数秒おきに挟むと、終盤の撃ち合いが途切れるだけになる。
+    if state.pending_boons.is_some() || state.growth < needed || candidate_boons(state).is_empty() {
+        return;
+    }
+    state.growth -= needed;
+    state.growth_level += 1;
+    open_boon_modal(state);
+    state.add_log("灯が育った！".to_string());
+}
+
 // ── 宝箱 ───────────────────────────────────────────────────────
 
 fn move_chests(state: &mut EverlightState) {
@@ -1394,15 +1542,17 @@ fn resolve_chest_catch(state: &mut EverlightState) {
     // 選択が開く」という約束を、同時キャッチでも守るため)。
     debug_assert!(state.pending_boons.is_none(), "tickはモーダル表示中に進まないはず");
     open_boon_modal(state);
+    state.add_log("宝箱を見つけた！".to_string());
     state.queued_boon_rolls += caught_count - 1;
 }
 
-// ── レベルアップ選択 (宝箱を取ると開く) ─────────────────────────────
+// ── 強化の選択 (宝箱を取るか、灯が育つと開く) ─────────────────────────────
 
 fn open_boon_modal(state: &mut EverlightState) {
     let options = roll_boon_options(state);
     state.pending_boons = Some(options);
-    state.add_log("宝箱を見つけた！強化を選ぼう".to_string());
+    state.boon_open_count += 1;
+    state.boon_guard_ticks = BOON_GUARD_TICKS;
 }
 
 fn candidate_boons(state: &EverlightState) -> Vec<BoonOption> {
@@ -1729,7 +1879,7 @@ const BOSS_BULLET_MIN_TRAVEL: f64 = 30.0;
 /// 判定だと、湧いた瞬間の位相によっては次の判定tickが来る前に防衛線へ
 /// 到達してしまい、一度も撃たずに退場する個体が発生し得るため、個体の
 /// 湧いた瞬間を基準にする。初回だけ `period/3` の短いcooldownにするのは、
-/// ホーミングで加速するボス (`wave_linear_difficulty` が高い高rank/高wave
+/// ホーミングで加速するボス (`wave_speed_mult` が高い高rank/高wave
 /// ほど速い) が通常の`period`より先に防衛線へ着いてしまい、一度も撃たずに
 /// 退場するケースを塞ぐため — 2発目以降は通常の`period`に戻る。
 fn resolve_boss_bullets(state: &mut EverlightState) {
@@ -1888,8 +2038,8 @@ pub fn confirm_weapon_detail_purchase(state: &mut EverlightState) -> bool {
     bought
 }
 
-/// 武器を残光で解放する。光弾のように既に解放済み、または未定義の
-/// コスト (`unlock_cost` が `None` = 光弾自身) では何もしない。
+/// 武器を残光で解放する。既に解放済み、またはコストが無い
+/// (`unlock_cost` が `None` = 最初から使える武器) なら何もしない。
 pub fn purchase_weapon_unlock(state: &mut EverlightState, kind: WeaponKind) -> bool {
     if state.camp.is_weapon_unlocked(kind) {
         return false;
@@ -1950,6 +2100,12 @@ pub fn start_vigil(state: &mut EverlightState) {
     state.enemy_bullets.clear();
     state.chests.clear();
     state.kill_effects.clear();
+    state.ember_drops.clear();
+    state.enemy_prev.clear();
+    state.growth = 0;
+    state.growth_level = 0;
+    state.steered_this_vigil = false;
+    state.boon_guard_ticks = 0;
     state.loadout = Loadout::default();
     state.loadout.weapons.push(OwnedWeapon::new(state.camp.effective_starting_weapon()));
     state.wave = 1;
@@ -2023,21 +2179,17 @@ mod tests {
     }
 
     #[test]
-    fn set_lantern_target_lane_logs_only_on_change() {
+    fn steering_moves_the_lantern_without_filling_the_log() {
         let mut state = EverlightState::new();
         start_vigil(&mut state);
-        let start = state.lantern.target_lane;
         let before = state.log.len();
-        set_lantern_target_lane(&mut state, start);
-        assert_eq!(state.log.len(), before, "同じレーン再指定はログしない");
-        let next = (start + 1) % COLUMNS;
-        set_lantern_target_lane(&mut state, next);
-        assert_eq!(state.lantern.target_lane, next);
-        assert!(
-            state.log.iter().any(|l| l.contains(&format!("路{}", next + 1))),
-            "レーン変更時にログで手応えを返す: {:?}",
-            state.log
-        );
+        steer_lantern_to(&mut state, WORLD_W * 0.9);
+        assert_eq!(state.lantern.target_lane, COLUMNS - 1);
+        for _ in 0..20 {
+            move_lantern(&mut state);
+        }
+        assert_eq!(state.lantern.x, WORLD_W * 0.9, "レーンの中心ではなく触れた位置で止まる");
+        assert_eq!(state.log.len(), before, "なぞるたびにログが流れると、大事な知らせが埋もれる");
     }
 
     #[test]
@@ -2377,6 +2529,7 @@ mod tests {
         state.projectiles.push(Projectile {
             x: lantern_x,
             y: LANTERN_Y,
+            prev: (lantern_x, LANTERN_Y),
             vx: 0.0,
             vy: 50.0 - LANTERN_Y,
             damage: 10,
@@ -2388,7 +2541,7 @@ mod tests {
             slow_ticks_on_hit: 0,
             wave_origin: (0.0, 0.0),
         });
-        move_and_resolve_projectiles(&mut state, &std::collections::HashMap::new());
+        move_and_resolve_projectiles(&mut state);
         assert!(state.bolt_marks.contains_key(&1), "光弾+極光を両方装備していれば命中で烙印が付くはず");
 
         let hp_before = state.enemies[0].hp;
@@ -2415,6 +2568,7 @@ mod tests {
         state.projectiles.push(Projectile {
             x: lantern_x,
             y: LANTERN_Y,
+            prev: (lantern_x, LANTERN_Y),
             vx: 0.0,
             vy: 50.0 - LANTERN_Y,
             damage: 10,
@@ -2426,7 +2580,7 @@ mod tests {
             slow_ticks_on_hit: 0,
             wave_origin: (0.0, 0.0),
         });
-        move_and_resolve_projectiles(&mut state, &std::collections::HashMap::new());
+        move_and_resolve_projectiles(&mut state);
         assert!(!state.bolt_marks.contains_key(&1), "極光を装備していなければ烙印は付かないはず");
     }
 
@@ -2547,12 +2701,12 @@ mod tests {
     }
 
     #[test]
-    fn projectile_kills_enemy_and_awards_ember() {
+    fn projectile_kill_drops_embers_that_pay_out_when_caught() {
         let mut state = EverlightState::new();
         start_vigil(&mut state);
         state.enemies.push(Enemy {
             id: 4,
-            kind: EnemyKind::Wisp,
+            kind: EnemyKind::Brute,
             x: state.lantern.x,
             y: LANTERN_Y - 5.0,
             hp: 1,
@@ -2564,10 +2718,106 @@ mod tests {
         state.projectiles.push(make_projectile(state.lantern.x, 10, 1, 0.0, -1.0, Color::White, WeaponKind::Bolt));
         state.projectiles[0].y = LANTERN_Y - 5.0;
         let ember_before = state.ember;
-        move_and_resolve_projectiles(&mut state, &std::collections::HashMap::new());
+        move_and_resolve_projectiles(&mut state);
         assert!(state.enemies.is_empty());
-        assert!(state.ember > ember_before);
         assert_eq!(state.kill_count, 1);
+        let dropped = state.ember_drops.len();
+        assert!(dropped > 0);
+        assert_eq!(state.ember, ember_before, "落としただけでは手に入らない");
+
+        for _ in 0..5 {
+            move_ember_drops(&mut state);
+        }
+        assert!(state.ember_drops.is_empty(), "灯の近くに落ちた残り火は吸い寄せられる");
+        assert_eq!(state.ember_caught_count, dropped as u32);
+        assert_eq!(state.ember, ember_before + EnemyKind::Brute.ember_reward());
+        assert_eq!(state.growth, EnemyKind::Brute.growth_reward());
+    }
+
+    fn ember_at(x: f64) -> EmberDrop {
+        EmberDrop {
+            x,
+            y: EMBER_REST_Y,
+            prev: (x, EMBER_REST_Y),
+            vx: 0.0,
+            ember: 0,
+            growth: 1,
+            rest_ticks: EMBER_REST_TICKS,
+            caught: false,
+        }
+    }
+
+    #[test]
+    fn embers_out_of_reach_burn_out_without_paying() {
+        let mut state = EverlightState::new();
+        start_vigil(&mut state);
+        state.ember_drops.push(ember_at(0.0));
+        for _ in 0..EMBER_REST_TICKS {
+            move_ember_drops(&mut state);
+        }
+        assert!(state.ember_drops.is_empty());
+        assert_eq!(state.growth, 0);
+    }
+
+    #[test]
+    fn boss_reward_survives_even_when_the_field_is_full_of_embers() {
+        let mut state = EverlightState::new();
+        start_vigil(&mut state);
+        for _ in 0..MAX_EMBER_DROPS {
+            state.ember_drops.push(ember_at(10.0));
+        }
+        let boss = KillInfo { id: 1, kind: EnemyKind::Boss, x: 40.0, y: 50.0 };
+        drop_embers(&mut state, &boss, 40);
+        assert_eq!(state.ember_drops.len(), MAX_EMBER_DROPS);
+        assert_eq!(state.ember_drops.iter().map(|d| d.ember).sum::<u32>(), 40);
+    }
+
+    #[test]
+    fn enough_growth_opens_a_boon_choice() {
+        let mut state = EverlightState::new();
+        start_vigil(&mut state);
+        let needed = growth_needed(0);
+        for _ in 0..needed {
+            state.ember_drops.push(ember_at(state.lantern.x));
+        }
+        tick(&mut state);
+        assert!(state.pending_boons.is_some());
+        assert_eq!((state.growth, state.growth_level), (0, 1));
+    }
+
+    #[test]
+    fn growth_does_not_interrupt_when_nothing_is_left_to_upgrade() {
+        let mut state = EverlightState::new();
+        start_vigil(&mut state);
+        state.loadout.weapons.clear();
+        for &kind in WeaponKind::all().iter().filter(|k| k.evolution_partner().is_none()).take(3) {
+            let mut w = OwnedWeapon::new(kind);
+            w.level = MAX_LEVEL;
+            state.loadout.weapons.push(w);
+        }
+        let mut evolved = OwnedWeapon::new(WeaponKind::Bolt);
+        evolved.level = MAX_LEVEL;
+        evolved.evolved = true;
+        state.loadout.weapons.push(evolved);
+        state.loadout.passives = PassiveKind::all()
+            .iter()
+            .take(state.camp.max_passive_slots())
+            .map(|&kind| OwnedPassive { kind, level: MAX_LEVEL })
+            .collect();
+        state.growth = 10_000;
+        grow_lantern(&mut state);
+        assert!(state.pending_boons.is_none());
+    }
+
+    #[test]
+    fn bolt_only_fires_at_enemies_inside_the_light_pillar() {
+        let mut state = EverlightState::new();
+        start_vigil(&mut state);
+        let x = state.lantern.x;
+        push_enemy_at(&mut state, 1, x + AIM_HALF_WIDTH * 2.0, 60.0);
+        assert!(pick_bolt_target(&state).is_none(), "照らしていない敵は撃たない");
+        push_enemy_at(&mut state, 2, x + AIM_HALF_WIDTH * 0.5, 30.0);
+        assert!(pick_bolt_target(&state).is_some());
     }
 
     #[test]
@@ -2589,7 +2839,7 @@ mod tests {
         state.projectiles.push(make_projectile(kill_x, 10, 1, 0.0, -1.0, Color::White, WeaponKind::Bolt));
         state.projectiles[0].y = kill_y;
         assert!(state.kill_effects.is_empty());
-        move_and_resolve_projectiles(&mut state, &std::collections::HashMap::new());
+        move_and_resolve_projectiles(&mut state);
         assert_eq!(state.kill_effects.len(), 1, "討伐位置に爆破演出が1つ残るはず");
         let effect = &state.kill_effects[0];
         assert_eq!((effect.x, effect.y), (kill_x, kill_y), "演出は討伐位置に残るはず");
@@ -2600,7 +2850,7 @@ mod tests {
     fn kill_effects_decay_and_are_removed_via_tick() {
         let mut state = EverlightState::new();
         start_vigil(&mut state);
-        state.kill_effects.push(KillEffect { x: 10.0, y: 20.0, ticks_left: 2 });
+        state.kill_effects.push(KillEffect { x: 10.0, y: 20.0, ticks_left: 2, color: Color::Gray, radius: 2.0 });
         tick(&mut state);
         assert_eq!(state.kill_effects[0].ticks_left, 1, "毎tick1ずつ減るはず");
         tick(&mut state);
@@ -2648,7 +2898,7 @@ mod tests {
         state.projectiles.push(make_projectile(x, 10, 1, 0.0, -9.0, Color::White, WeaponKind::Bolt));
         state.projectiles[0].y = 10.0;
 
-        move_and_resolve_projectiles(&mut state, &std::collections::HashMap::new());
+        move_and_resolve_projectiles(&mut state);
 
         assert_eq!(
             state.enemies[0].hp,
@@ -2681,11 +2931,11 @@ mod tests {
         proj.y = 10.0;
         state.projectiles.push(proj);
 
-        move_and_resolve_projectiles(&mut state, &std::collections::HashMap::new());
+        move_and_resolve_projectiles(&mut state);
         let hp_after_first_hit = state.enemies[0].hp;
         assert_eq!(hp_after_first_hit, 999 - 10, "1回目は命中するはず");
 
-        move_and_resolve_projectiles(&mut state, &std::collections::HashMap::new());
+        move_and_resolve_projectiles(&mut state);
         assert_eq!(
             state.enemies[0].hp, hp_after_first_hit,
             "同じ弾が同じ敵に連続してもう一度命中してはいけない"
@@ -2727,7 +2977,7 @@ mod tests {
         proj.y = 10.0;
         state.projectiles.push(proj);
 
-        move_and_resolve_projectiles(&mut state, &std::collections::HashMap::new());
+        move_and_resolve_projectiles(&mut state);
 
         assert_eq!(state.enemies[0].hp, 999 - 10, "1体目は同tick内で命中するはず");
         assert_eq!(
@@ -2774,7 +3024,7 @@ mod tests {
         proj.y = 10.0;
         state.projectiles.push(proj);
 
-        move_and_resolve_projectiles(&mut state, &std::collections::HashMap::new());
+        move_and_resolve_projectiles(&mut state);
 
         assert_eq!(
             state.enemies[1].hp,
@@ -2825,7 +3075,7 @@ mod tests {
         proj.y = 10.0;
         state.projectiles.push(proj);
 
-        move_and_resolve_projectiles(&mut state, &std::collections::HashMap::new());
+        move_and_resolve_projectiles(&mut state);
 
         assert_eq!(
             state.enemies[1].hp,
@@ -2864,9 +3114,8 @@ mod tests {
         proj.y = 10.0;
         state.projectiles.push(proj);
 
-        let mut enemy_prev_positions = std::collections::HashMap::new();
-        enemy_prev_positions.insert(1u32, (x, 9.9));
-        move_and_resolve_projectiles(&mut state, &enemy_prev_positions);
+        state.enemy_prev.insert(1u32, (x, 9.9));
+        move_and_resolve_projectiles(&mut state);
 
         assert_eq!(
             state.enemies[0].hp,
@@ -3285,19 +3534,21 @@ mod tests {
     }
 
     #[test]
-    fn wave_difficulty_stays_linear_up_to_the_milestone_wave() {
-        // マイルストーンまでは、隣り合う波の"差分"(比ではなく差)が一定に
-        // なるはず — 等差 (線形) 成長のままである証拠。指数関数の場合は
-        // 差分ではなく比が一定になるので、差分の一定性は線形であることの
-        // 直接的な確認になる。
-        let rank = 1;
-        let milestone = milestone_wave(rank);
-        let diff_early = wave_difficulty(3, rank) - wave_difficulty(2, rank);
-        let diff_late = wave_difficulty(milestone, rank) - wave_difficulty(milestone - 1, rank);
-        assert!(
-            (diff_early - diff_late).abs() < 1e-9,
-            "マイルストーンまでは波ごとの差分が一定のはず: diff_early={diff_early} diff_late={diff_late}"
-        );
+    fn enemy_hp_grows_gently_first_and_faster_once_gear_comes_together() {
+        let step = |wave| wave_difficulty(wave + 1, 1) - wave_difficulty(wave, 1);
+        assert!(step(HP_RAMP_WAVE + 1) > step(1) * 2.0);
+        for wave in 1..milestone_wave(1) - 1 {
+            assert!(step(wave + 1) >= step(wave) - 1e-9, "第{wave}波の先で伸びが鈍っている");
+        }
+    }
+
+    #[test]
+    fn a_fresh_bolt_shatters_a_wisp_in_one_hit_through_the_opening_waves() {
+        let bolt = OwnedWeapon::new(WeaponKind::Bolt).damage();
+        for wave in 1..=2 {
+            let hp = (EnemyKind::Wisp.base_hp() as f64 * wave_difficulty(wave, 1)).round() as i32;
+            assert!(bolt >= hp, "第{wave}波の鬼火 (HP{hp}) が光弾 (威力{bolt}) 1発で砕けない");
+        }
     }
 
     #[test]
@@ -3320,13 +3571,13 @@ mod tests {
     }
 
     #[test]
-    fn wave_linear_difficulty_freezes_past_the_milestone_wave() {
+    fn wave_speed_mult_freezes_past_the_milestone_wave() {
         // `wave_difficulty` の指数関数側escalationは敵のHPだけに使うべきで、
         // 移動速度 (`move_enemies`) には波が進んでも頭打ちのこちらを使う。
         let rank = 1;
         let milestone = milestone_wave(rank);
-        let at_milestone = wave_linear_difficulty(milestone, rank);
-        let far_past_milestone = wave_linear_difficulty(milestone + 100, rank);
+        let at_milestone = wave_speed_mult(milestone, rank);
+        let far_past_milestone = wave_speed_mult(milestone + 100, rank);
         assert_eq!(
             at_milestone, far_past_milestone,
             "マイルストーンを越えても線形難易度は凍結されたままのはず"
@@ -4328,7 +4579,11 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(new_weapon_kinds, vec![WeaponKind::Bolt], "デフォルトでは光弾以外はNewWeapon候補に出ないはず");
+        assert_eq!(
+            new_weapon_kinds,
+            super::super::state::INITIAL_WEAPONS.to_vec(),
+            "未解放の武器はNewWeapon候補に出ないはず"
+        );
 
         state.ember = 1000;
         purchase_weapon_unlock(&mut state, WeaponKind::Spray);
@@ -4362,16 +4617,18 @@ mod tests {
         state.ember = 1000;
         purchase_weapon_unlock(&mut state, WeaponKind::Spray);
         purchase_weapon_unlock(&mut state, WeaponKind::Aurora);
-        // 解放済み: 光弾/散光/極光の3種のみ。
+        // 解放済み: 光弾/散光/極光/光輪の4種のみ。
 
         cycle_starting_weapon(&mut state, 1);
         assert_eq!(state.camp.starting_weapon, WeaponKind::Spray);
         cycle_starting_weapon(&mut state, 1);
         assert_eq!(state.camp.starting_weapon, WeaponKind::Aurora);
         cycle_starting_weapon(&mut state, 1);
+        assert_eq!(state.camp.starting_weapon, WeaponKind::Halo);
+        cycle_starting_weapon(&mut state, 1);
         assert_eq!(state.camp.starting_weapon, WeaponKind::Bolt, "末尾から先頭へ巡回するはず");
         cycle_starting_weapon(&mut state, -1);
-        assert_eq!(state.camp.starting_weapon, WeaponKind::Aurora, "逆方向にも巡回できるはず");
+        assert_eq!(state.camp.starting_weapon, WeaponKind::Halo, "逆方向にも巡回できるはず");
     }
 
     #[test]
@@ -4423,7 +4680,7 @@ mod tests {
 
         assert_eq!(state.enemies[0].slow_ticks, 0);
         fire_weapons(&mut state, 1.0);
-        move_and_resolve_projectiles(&mut state, &std::collections::HashMap::new());
+        move_and_resolve_projectiles(&mut state);
 
         assert!(state.enemies[0].slow_ticks > 0, "氷華の命中で減速が付くはず");
     }
@@ -4469,7 +4726,7 @@ mod tests {
         assert!(normal_step > slowed_step, "slow_ticksが尽きたら通常速度に戻るはず");
         assert_eq!(
             normal_step,
-            EnemyKind::Wisp.base_speed() * wave_linear_difficulty(state.wave, state.rank),
+            EnemyKind::Wisp.base_speed() * wave_speed_mult(state.wave, state.rank),
             "尽きた後の移動量は素の速度と一致するはず"
         );
     }
@@ -4560,7 +4817,7 @@ mod tests {
             if state.projectiles.is_empty() {
                 break;
             }
-            move_and_resolve_projectiles(&mut state, &std::collections::HashMap::new());
+            move_and_resolve_projectiles(&mut state);
             if let Some(p) = state.projectiles.first() {
                 let dev = p.x - origin_x;
                 max_dev = max_dev.max(dev);

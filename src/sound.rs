@@ -18,6 +18,8 @@
 //! - 汎用: `click`, `select`, `error`
 //! - 購入系: `purchase`, `enhance`
 //! - 進化系: `level_up`
+//! - 汎用フィードバック (複数ゲームで使う想定): `damage`, `victory`, `defeat`
+//! - 群れを薙ぐゲーム向け (1秒に何度も鳴る前提の軽い音): `kill`, `ember`
 //! - abyss: `gacha`, `hit_hero`, `boss_appear`, `floor_clear`, `critical`
 
 #[cfg(target_arch = "wasm32")]
@@ -57,6 +59,17 @@ pub const ERROR: &str = "error";
 pub const PURCHASE: &str = "purchase";
 pub const ENHANCE: &str = "enhance";
 pub const LEVEL_UP: &str = "level_up";
+
+// 汎用フィードバック。特定ゲームに紐付かない「ダメージを受けた/与えた」
+// 「勝った/負けた」を表す。
+pub const DAMAGE: &str = "damage";
+pub const VICTORY: &str = "victory";
+pub const DEFEAT: &str = "defeat";
+
+// 1秒に何度も鳴る前提の軽い音。`EMBER` は続けて鳴らすと JS 側で音程が
+// 上がっていき、まとめて拾うほど気持ちよくなる。
+pub const KILL: &str = "kill";
+pub const EMBER: &str = "ember";
 
 pub const GACHA: &str = "gacha";
 pub const HIT_HERO: &str = "hit_hero";
