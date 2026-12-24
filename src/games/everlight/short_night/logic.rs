@@ -411,30 +411,31 @@ impl ShortNight {
         self.progress.buy(node)
     }
 
-    /// 今すぐ閉じられても失わせない進行。夜の途中なら、拾ったぶんを足す。
+    /// いま夜が終わったとした時の進行。夜の途中の保存と、夜の終わりの確定の
+    /// 両方がこれを使うので、いつ閉じられても残るものが食い違わない。
     pub fn banked(&self) -> Progress {
         let mut p = self.progress.clone();
         if let Some(night) = &self.night {
-            p.embers += night.carried();
+            let gained = night.carried();
+            p.embers += gained;
+            p.best = p.best.max(gained);
+            if night.moon_felled {
+                p.dawn.get_or_insert(p.nights);
+            }
         }
         p
     }
 
     /// 夜の途中で離れても、拾ったぶんは失わせない。
     pub fn settle(&mut self) {
-        let Some(mut night) = self.night.take() else { return };
-        pocket_caught(&mut night);
+        let settled = self.banked();
+        let Some(night) = self.night.take() else { return };
         self.guard = TREE_GUARD_TICKS;
-        let p = &mut self.progress;
-        p.embers += night.gained;
-        let is_best = night.gained > p.best;
-        p.best = p.best.max(night.gained);
-        let dawn = night.moon_felled && p.dawn.is_none();
-        if dawn {
-            p.dawn = Some(p.nights);
-        }
+        let gained = night.carried();
+        let is_best = gained > self.progress.best;
+        self.progress = settled;
         self.last = Some(Outcome {
-            gained: night.gained,
+            gained,
             kills: night.tally.kills,
             best_chain: night.best_chain,
             is_best,
@@ -818,5 +819,21 @@ mod tests {
         game.night.as_mut().unwrap().gained = 12;
         assert_eq!(game.banked().embers, 17);
         assert_eq!(game.progress.embers, 5, "夜が終わるまで本体には足さない");
+    }
+
+    #[test]
+    fn closing_the_page_right_after_felling_the_moon_keeps_the_dawn() {
+        let mut game = with_embers(0);
+        game.start_night();
+        let night = game.night.as_mut().unwrap();
+        night.gained = 30;
+        night.moon_felled = true;
+        let closed = game.banked();
+        assert_eq!((closed.embers, closed.best, closed.dawn), (30, 30, Some(1)));
+        // 見届けてから閉じても同じ記録になる。
+        game.settle();
+        let p = &game.progress;
+        assert_eq!((p.embers, p.best, p.dawn), (30, 30, Some(1)));
+        assert!(game.last.unwrap().is_best);
     }
 }
