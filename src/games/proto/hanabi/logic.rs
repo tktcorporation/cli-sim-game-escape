@@ -429,7 +429,7 @@ impl State {
             }
         }
         let alive = self.shells.iter().any(|s| matches!(s.flame, Flame::Lit(_)))
-            || self.blooms.iter().any(|b| b.age < SENRIN_DELAY + 34 && !(b.fire().is_empty() && b.kind != Kind::Senrin));
+            || self.blooms.iter().any(|b| !b.fire().is_empty() || (b.kind == Kind::Senrin && b.age < SENRIN_DELAY));
         if alive {
             return;
         }

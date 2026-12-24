@@ -325,29 +325,32 @@ impl State {
         moved
     }
 
-    /// 左の壁に触れている `color` のつながりが、右の壁まで届いていれば返す。
+    /// 左右の壁をつないでいる `color` のひと続き。壁に触れていても、つながって
+    /// いない砂は含めない。
     fn bridge(&self, color: u8) -> Option<Vec<u32>> {
         let w = W as usize;
-        let same = |i: usize| self.grain[i] == color || self.grain[i] == RAINBOW;
         let mut seen = vec![false; self.grain.len()];
-        let mut stack: Vec<usize> = (0..self.h as usize).map(|y| y * w).filter(|&i| same(i)).collect();
-        for &i in &stack {
-            seen[i] = true;
+        (0..self.h as usize).find_map(|y| self.bridge_from(y * w, color, &mut seen))
+    }
+
+    fn bridge_from(&self, start: usize, color: u8, seen: &mut [bool]) -> Option<Vec<u32>> {
+        let w = W as usize;
+        let same = |i: usize| self.grain[i] == color || self.grain[i] == RAINBOW;
+        if seen[start] || !same(start) {
+            return None;
         }
-        let (mut out, mut reached, mut pure) = (Vec::new(), false, false);
+        seen[start] = true;
+        let (mut out, mut stack) = (Vec::new(), vec![start]);
+        let (mut reached, mut pure) = (false, false);
         while let Some(i) = stack.pop() {
             out.push(i as u32);
             pure |= self.grain[i] == color;
             let (x, y) = ((i % w) as i32, (i / w) as i32);
             reached |= x == W - 1;
-            for dy in -1..=1 {
-                for dx in -1..=1 {
-                    if let Some(j) = self.cell(x + dx, y + dy) {
-                        if !seen[j] && same(j) {
-                            seen[j] = true;
-                            stack.push(j);
-                        }
-                    }
+            for (dx, dy) in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
+                if let Some(j) = self.cell(x + dx, y + dy).filter(|&j| !seen[j] && same(j)) {
+                    seen[j] = true;
+                    stack.push(j);
                 }
             }
         }

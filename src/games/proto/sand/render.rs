@@ -98,7 +98,9 @@ fn compose(s: &State, area: Rect) -> DotField {
     s.field_w.set(fw as f32);
     s.room.set(fh);
     let x0 = (fw - W) / 2;
-    let y0 = (fh - s.h).max(0) + if s.thud > 5 { 1 } else { 0 };
+    // 途中で画面が低くなった時は底を合わせ、上の空きを切る。
+    let y0 = fh - s.h + if s.thud > 5 { 1 } else { 0 };
+    let hand_y = (y0 as f32 + HAND_Y).max(HAND_Y);
     let time = s.clock as f32 / 10.0;
     let sinking = if s.over.is_some() { 0.45 } else { 1.0 };
 
@@ -141,13 +143,13 @@ fn compose(s: &State, area: Rect) -> DotField {
     if s.over.is_none() {
         let tone = hue(s.hand.color, time * 1.5);
         let landing = (0..s.h).find(|&y| s.cell(s.aim as i32, y).is_some_and(|i| s.grain[i] != 0)).unwrap_or(s.h);
-        for y in ((HAND_Y + s.hand.r) as i32 + 4..landing).step_by(5) {
+        for y in ((hand_y - y0 as f32 + s.hand.r) as i32 + 4..landing).step_by(5) {
             for d in 0..2 {
                 field.set(x0 + s.aim as i32, y0 + y + d, tone.map(|c| c * 0.42));
             }
         }
         let small = if s.falling.is_some() { 0.8 } else { 1.0 };
-        draw_ball(&mut field, x0 as f32 + s.aim, y0 as f32 + HAND_Y, s.hand, small, time);
+        draw_ball(&mut field, x0 as f32 + s.aim, hand_y, s.hand, small, time);
     }
     if let Some(b) = s.falling {
         draw_ball(&mut field, x0 as f32 + b.x, y0 as f32 + b.y, b.ball, 1.0, time);

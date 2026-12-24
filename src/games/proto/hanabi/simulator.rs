@@ -92,3 +92,15 @@ fn every_run_ends_and_the_last_night_is_reachable() {
         assert!(matches!(s.phase, Phase::Over(_)), "seed {seed}: 第{}夜まで終わらない", s.night);
     }
 }
+
+#[test]
+fn a_shell_drifting_into_a_lingering_bloom_still_joins_the_chain() {
+    let mut s = State::new(3, 0);
+    s.shells.truncate(1);
+    s.shells[0].kind = super::logic::Kind::Botan;
+    s.ignite(0);
+    for _ in 0..80 {
+        s.advance();
+        assert_eq!(s.phase, Phase::Burning, "牡丹がまだ燃えているのに夜が終わる");
+    }
+}

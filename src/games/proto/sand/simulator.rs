@@ -133,3 +133,24 @@ fn rainbow_sand_joins_any_color_but_never_clears_alone() {
     }
     assert_eq!(s.clears, 1);
 }
+
+#[test]
+fn sand_that_only_touches_the_same_wall_is_left_behind() {
+    let mut s = State::new(1, 0);
+    s.advance();
+    let floor = ((s.h - 1) * W) as usize;
+    for x in 0..W as usize {
+        s.grain[floor + x] = 1;
+    }
+    // 橋と同じ色だが、間を別の色で隔てられた1粒。
+    for up in 1..=3 {
+        for x in 0..W as usize {
+            s.grain[floor - up * W as usize + x] = if x < W as usize / 2 { 2 } else { 3 };
+        }
+    }
+    s.grain[floor - 4 * W as usize] = 1;
+    for _ in 0..6 {
+        s.advance();
+    }
+    assert_eq!(s.flash.as_ref().map(|f| f.cells.len()), Some(W as usize));
+}
