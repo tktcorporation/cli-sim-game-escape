@@ -113,7 +113,7 @@ fn render_header(state: &EverlightState, f: &mut Frame, area: Rect, click_state:
     let low = ratio <= LOW_LIGHT_RATIO;
     let amount = match state.last_light_damage {
         Some((dmg, _)) => format!(" {} -{dmg}", state.lantern.light.max(0)),
-        None => format!(" {}", state.lantern.light.max(0)),
+        None => format!(" {}/{}", state.lantern.light.max(0), state.lantern.light_max),
     };
     let hit = low || state.last_light_damage.is_some();
 

@@ -171,6 +171,8 @@
 
       window.__hideDotField = function() {
         if (root) root.style.visibility = 'hidden';
+        // 隠れている間に画面の大きさが変わっているかもしれないので、次に出す時は測り直す。
+        size = '';
       };
     })();
   </script>

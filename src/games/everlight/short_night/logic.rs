@@ -314,7 +314,12 @@ pub struct ShortNight {
     pub frame_alpha: f64,
     /// 木の画面でも進む時計。明滅の位相に使う。
     pub clock: u64,
+    /// 木の画面が出た直後の入力ロックの残りtick。夜の終わり際に押した指が、
+    /// 現れたばかりの木を押さないようにする。
+    pub guard: u32,
 }
+
+const TREE_GUARD_TICKS: u32 = 4;
 
 fn roll(seed: &mut u32) -> f64 {
     let mut s = if *seed == 0 { 0x2545_F491 } else { *seed };
@@ -374,12 +379,14 @@ impl ShortNight {
     pub fn end_early(&mut self) {
         if let Some(night) = &mut self.night {
             night.oil = 0.0;
+            pocket_caught(night);
             night.afterglow = Some(0);
         }
     }
 
     pub fn tick(&mut self) {
         self.clock += 1;
+        self.guard = self.guard.saturating_sub(1);
         let Some(night) = &mut self.night else { return };
         let done = step(night, &mut self.progress);
         if done {
@@ -387,9 +394,28 @@ impl ShortNight {
         }
     }
 
+    /// 木の節に触れる。1度目は効果を見せ、見せている節をもう1度押すと買う。
+    /// 効果を読む前に火種が減らないようにする。買えたら `true`。
+    pub fn touch(&mut self, node: Node) -> bool {
+        if self.focus.replace(node) != Some(node) {
+            return false;
+        }
+        self.progress.buy(node)
+    }
+
+    /// 今すぐ閉じられても失わせない進行。夜の途中なら、拾ったぶんを足す。
+    pub fn banked(&self) -> Progress {
+        let mut p = self.progress.clone();
+        if let Some(night) = &self.night {
+            p.embers += night.gained;
+        }
+        p
+    }
+
     /// 夜の途中で離れても、拾ったぶんは失わせない。
     pub fn settle(&mut self) {
         let Some(night) = self.night.take() else { return };
+        self.guard = TREE_GUARD_TICKS;
         let p = &mut self.progress;
         p.embers += night.gained;
         let is_best = night.gained > p.best;
@@ -455,6 +481,7 @@ fn step(n: &mut Night, p: &mut Progress) -> bool {
 
     if n.moon_felled || n.oil <= 0.0 {
         n.oil = n.oil.max(0.0);
+        pocket_caught(n);
         n.afterglow = Some(if n.moon_felled { AFTERGLOW_TICKS * 3 } else { AFTERGLOW_TICKS });
     }
     false
@@ -692,6 +719,12 @@ fn fell(n: &mut Night, p: &Progress, s: &Shade) {
     }
 }
 
+/// 灯へ飛んでいる途中の火種は、もう拾ったものとして数える。
+fn pocket_caught(n: &mut Night) {
+    n.gained += n.embers.iter().filter(|e| e.caught).map(|e| e.value).sum::<u64>();
+    n.embers.retain(|e| !e.caught);
+}
+
 fn gather(n: &mut Night, p: &Progress) {
     let reach = p.catch_radius();
     let lamps = beams(n.x, p);
@@ -723,4 +756,53 @@ fn gather(n: &mut Night, p: &Progress) {
     });
     n.gained += got;
     n.tally.embers += count;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with_embers(embers: u64) -> ShortNight {
+        ShortNight { progress: Progress { embers, ..Progress::default() }, ..ShortNight::default() }
+    }
+
+    #[test]
+    fn a_node_shows_its_effect_first_and_is_bought_on_the_second_touch() {
+        let mut game = with_embers(100);
+        assert!(!game.touch(Node::Wick));
+        assert_eq!((game.focus, game.progress.embers), (Some(Node::Wick), 100));
+        assert!(game.touch(Node::Wick));
+        assert_eq!(game.progress.level(Node::Wick), 1);
+    }
+
+    #[test]
+    fn a_branch_opens_only_after_the_node_below_it() {
+        let mut p = Progress { embers: 1_000_000, ..Progress::default() };
+        assert!(!p.buy(Node::Spread));
+        assert!(p.buy(Node::Wick));
+        assert!(p.buy(Node::Spread));
+        assert!(!p.reachable(Node::Moon));
+    }
+
+    #[test]
+    fn embers_flying_to_the_lantern_are_kept_when_the_night_ends() {
+        let mut game = with_embers(0);
+        game.start_night();
+        let night = game.night.as_mut().unwrap();
+        let ember = |caught, value| Ember { x: 10.0, y: 20.0, prev: (10.0, 20.0), value, rest_ticks: 30, caught };
+        night.embers = vec![ember(true, 7), ember(false, 100)];
+        game.end_early();
+        game.tick();
+        assert_eq!(game.progress.embers, 7);
+        assert_eq!(game.last.unwrap().gained, 7);
+    }
+
+    #[test]
+    fn closing_the_page_mid_night_keeps_what_was_gathered() {
+        let mut game = with_embers(5);
+        game.start_night();
+        game.night.as_mut().unwrap().gained = 12;
+        assert_eq!(game.banked().embers, 17);
+        assert_eq!(game.progress.embers, 5, "夜が終わるまで本体には足さない");
+    }
 }

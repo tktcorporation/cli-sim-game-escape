@@ -40,6 +40,10 @@ use effects::EverlightEffects;
 use short_night::logic::{Node, ShortNight};
 use state::{Phase, WORLD_W};
 
+/// 短夜の夜の途中で保存する間隔 (tick)。1夜が30秒前後と短いので、夜番の
+/// 自動保存より細かくする。
+const SHORT_NIGHT_SAVE_TICKS: u64 = 30;
+
 pub struct EverlightGame {
     pub state: state::EverlightState,
     effects: RefCell<EverlightEffects>,
@@ -174,7 +178,7 @@ impl EverlightGame {
     fn save_short_night(&self) {
         #[cfg(target_arch = "wasm32")]
         if let Some(game) = &self.short_night {
-            short_night::save::save(&game.progress);
+            short_night::save::save(&game.banked());
         }
     }
 
@@ -192,6 +196,9 @@ impl EverlightGame {
             }
             return false;
         }
+        if game.guard > 0 {
+            return true;
+        }
         match action_id {
             SHORT_NIGHT_GO => {
                 game.start_night();
@@ -207,8 +214,7 @@ impl EverlightGame {
                 let Some(node) = id.checked_sub(SHORT_NIGHT_NODE_BASE).and_then(|i| Node::from_index(i as usize)) else {
                     return false;
                 };
-                game.focus = Some(node);
-                sound::play(if game.progress.buy(node) { sound::PURCHASE } else { sound::CLICK });
+                sound::play(if game.touch(node) { sound::PURCHASE } else { sound::CLICK });
                 self.save_short_night();
             }
         }
@@ -244,6 +250,10 @@ impl EverlightGame {
             if now.embers > was.embers {
                 sound::play(sound::EMBER);
             }
+        }
+        // 夜の途中で端末に閉じられても、拾ったぶんを失わせない。
+        if self.short_night.as_ref().is_some_and(|g| g.night.is_some() && g.clock.is_multiple_of(SHORT_NIGHT_SAVE_TICKS)) {
+            self.save_short_night();
         }
     }
 
@@ -512,7 +522,7 @@ impl EverlightGame {
             effects.push_light_hit(header);
         }
         if self.state.dawn_count != prev.dawn_count {
-            effects.push_dawn(area);
+            effects.push_dawn(header);
         }
         // `!=` だと、夜番終了後 `start_vigil` が wave を1へ戻した時にも
         // 「波が変わった」と誤検知して無関係な進行演出が出てしまう

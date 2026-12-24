@@ -31,6 +31,7 @@ const TREE_MAX_WIDTH: u16 = 66;
 
 pub fn render(game: &ShortNight, f: &mut Frame, area: Rect, click_state: &Rc<RefCell<ClickState>>) {
     if area.width < 12 || area.height < HEADER_ROWS + FOOTER_ROWS + 5 {
+        leave();
         return;
     }
     match &game.night {
@@ -69,7 +70,9 @@ fn render_night(game: &ShortNight, night: &Night, f: &mut Frame, area: Rect, cli
     .render(f, quit, &mut click_state.borrow_mut());
 
     let field_area = Rect::new(area.x, area.y + HEADER_ROWS, area.width, area.height - HEADER_ROWS);
-    register_steering(f, field_area, &mut click_state.borrow_mut(), night.afterglow.is_none());
+    // 灯が消えた後もなぞる操作として受け続ける。ここで切ると、消え際に置いた
+    // 指がただのタップになり、次に現れる木を押してしまう。
+    register_steering(f, field_area, &mut click_state.borrow_mut(), true);
     compose_night(game, night, field_area).present(f, field_area);
 
     if !night.steered {
@@ -340,6 +343,11 @@ fn render_node(game: &ShortNight, node: Node, f: &mut Frame, tree: Rect, click_s
         name = name.add_modifier(Modifier::UNDERLINED);
     }
     let price = match p.cost(node) {
+        // 選んだ節は値段がボタンになる。もう1度押せば買えることを形で見せる。
+        Some(cost) if ready && game.focus == Some(node) => Line::from(Span::styled(
+            format!(" {cost} "),
+            Style::default().fg(Color::Black).bg(GROWTH_COLOR).add_modifier(Modifier::BOLD),
+        )),
         Some(cost) if open => Line::from(Span::styled(
             format!("{cost}"),
             Style::default().fg(if ready { GROWTH_COLOR } else { DIM_COLOR }),
@@ -554,16 +562,17 @@ mod tests {
     }
 
     #[test]
-    fn the_night_can_be_steered_everywhere_until_the_light_goes_out() {
+    fn the_night_can_be_steered_everywhere_even_as_the_light_goes_out() {
         let mut game = ShortNight::default();
         game.start_night();
         let (_, cs) = draw(&game, 33, 38);
-        for x in 0..33 {
-            assert!(cs.borrow().hit_test(x, 20).and_then(actions::steer_ratio).is_some(), "列{x}");
-        }
+        let steerable = |cs: &Rc<RefCell<ClickState>>| {
+            (0..33).all(|x| cs.borrow().hit_test(x, 20).and_then(actions::steer_ratio).is_some())
+        };
+        assert!(steerable(&cs));
         game.end_early();
         let (_, cs) = draw(&game, 33, 38);
-        assert!(cs.borrow().hit_test(16, 20).and_then(actions::steer_ratio).is_none());
+        assert!(steerable(&cs), "消え際のタップが次の画面へ抜けてしまう");
     }
 
     #[test]

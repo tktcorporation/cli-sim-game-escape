@@ -36,11 +36,12 @@ impl EverlightEffects {
     }
 
     /// Dawn (夜のマイルストーン最終ボス撃破) を達成した瞬間。他の演出より
-    /// 長く・画面全体に金色のsweepをかけて「大きな節目」だと分からせる。
-    pub fn push_dawn(&mut self, area: Rect) {
+    /// 長く金色のsweepをかける。夜番は続いているので、戦場には重ねない —
+    /// sweepはセルの背景を塗るため、背面の点描が隠れて敵が見えなくなる。
+    pub fn push_dawn(&mut self, header: Rect) {
         let preset = theme::ACHIEVEMENT_FLASH;
         let effect = fx::sweep_in(Motion::UpToDown, 14, 4, preset.color, Duration::from_millis(900));
-        self.host.push(effect, area);
+        self.host.push(effect, header);
     }
 
     /// 夜番が終わった瞬間 (灯が消えた/自ら撤退した)。
