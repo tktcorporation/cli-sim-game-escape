@@ -16,7 +16,7 @@ Ratzilla (ratatui wrapper) を使用し、10 ticks/sec の固定タイムステ�
 - `src/games/mod.rs` — Game trait (handle_input, tick, render)
 - `src/games/cookie/` — Cookie Factory ゲーム
 - `src/games/starringe/` — 星環ゲーム
-- `src/games/proto/` — 触って比べるための試作 (掘る / 砂 / 花火)。セーブは `proto_*` に分け、
+- `src/games/proto/` — 触って比べるための試作 (もぐら / 星獣 / 掘る / 砂 / 花火)。セーブは `proto_*` に分け、
   既存ゲームと混ぜない
 - `src/input.rs` — クリック/タップ座標変換
 - `src/pointer.rs` — 点描の面を押す・引く・離す連続操作の読み取り

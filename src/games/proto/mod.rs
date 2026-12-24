@@ -1,15 +1,19 @@
-//! 試作 — 触って比べるための3本 (掘る / 砂 / 花火)。
+//! 試作 — 触って比べるための小さなゲーム。放置の「もぐら」、集めて並べる
+//! 「星獣」、1回で終わる「掘る」「砂」「花火」。
 //!
 //! どれを育てるか決めるための最小の形で、選ばれたものだけを独立したゲームに
 //! 切り出す。セーブは `store` の専用キーだけを使い、収録中のゲームには触れない。
 //!
-//! 3本とも指を滑らせて遊ぶので、位置は `crate::pointer` から毎フレーム読む。
+//! どれも指を滑らせて遊ぶので、位置は `crate::pointer` から毎フレーム読む。
 //! 10 ticks/sec のままでは指への追従が遅れるため、同じ時計を `STEPS_PER_TICK`
 //! に刻んだ固定ステップで進める。刻みは一定なので、シミュレーターも同じ結果になる。
 
+pub mod away;
 pub mod dig;
 pub mod hanabi;
+pub mod mogura;
 pub mod sand;
+pub mod seiju;
 mod store;
 pub mod ui;
 
@@ -17,6 +21,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use ratzilla::ratatui::layout::Rect;
+use ratzilla::ratatui::style::Color;
 use ratzilla::ratatui::Frame;
 
 use crate::games::{Game, GameChoice};
@@ -32,6 +37,18 @@ const MAX_STEPS_PER_FRAME: u64 = 30;
 const PICK_DIG: u16 = 1;
 const PICK_SAND: u16 = 2;
 const PICK_HANABI: u16 = 3;
+const PICK_MOGURA: u16 = 4;
+const PICK_SEIJU: u16 = 5;
+
+const FRESH: [ui::Entry; 2] = [
+    ("もぐら", "線を引いて、出かける", Color::Rgb(238, 176, 96), PICK_MOGURA),
+    ("星獣", "呼んで、並べて、夜を越える", Color::Rgb(150, 178, 255), PICK_SEIJU),
+];
+const OTHERS: [ui::Entry; 3] = [
+    ("掘る", "", Color::Rgb(238, 150, 84), PICK_DIG),
+    ("砂", "", Color::Rgb(84, 196, 178), PICK_SAND),
+    ("花火", "", Color::Rgb(255, 120, 150), PICK_HANABI),
+];
 /// これ以降の操作IDは各試作のもの。
 pub const ACTION_BASE: u16 = 100;
 
@@ -84,6 +101,8 @@ impl ProtoGame {
             PICK_DIG => Box::new(dig::Dig::open(seed)),
             PICK_SAND => Box::new(sand::Sand::open(seed)),
             PICK_HANABI => Box::new(hanabi::Hanabi::open(seed)),
+            PICK_MOGURA => Box::new(mogura::Mogura::open(seed)),
+            PICK_SEIJU => Box::new(seiju::Seiju::open(seed)),
             _ => return false,
         });
         sound::play(sound::SELECT);
@@ -135,7 +154,7 @@ impl Game for ProtoGame {
         if self.active.is_none() {
             return match event {
                 InputEvent::Click(ClickScope::Game(GameChoice::Proto), id) => self.open(*id),
-                InputEvent::Key(c @ '1'..='3') => self.open(*c as u16 - '0' as u16),
+                InputEvent::Key(c @ '1'..='5') => self.open(*c as u16 - '0' as u16),
                 _ => false,
             };
         }
@@ -172,7 +191,7 @@ impl Game for ProtoGame {
                 pointer::capture(None);
                 dot_field::hide();
             }
-            None => ui::render_picker(f, area, cs, [PICK_DIG, PICK_SAND, PICK_HANABI]),
+            None => ui::render_picker(f, area, cs, &FRESH, &OTHERS),
         }
     }
 }
@@ -180,7 +199,7 @@ impl Game for ProtoGame {
 /// 試作のセーブだけを消す。
 #[cfg(target_arch = "wasm32")]
 pub fn delete_saves() {
-    for key in [dig::SAVE_KEY, sand::SAVE_KEY, hanabi::SAVE_KEY] {
+    for key in [dig::SAVE_KEY, sand::SAVE_KEY, hanabi::SAVE_KEY, mogura::SAVE_KEY, seiju::SAVE_KEY] {
         store::remove(key);
     }
 }
@@ -229,7 +248,7 @@ mod tests {
 
     #[test]
     fn every_prototype_opens_draws_at_any_size_and_returns_to_the_list() {
-        for pick in [PICK_DIG, PICK_SAND, PICK_HANABI] {
+        for pick in FRESH.iter().chain(&OTHERS).map(|e| e.3) {
             let mut game = ProtoGame::new();
             game.handle_input(&InputEvent::Click(ClickScope::Game(GameChoice::Proto), pick));
             for (w, h) in [(33, 30), (33, 38), (65, 47), (122, 41), (163, 49), (24, 16), (20, 10)] {
@@ -246,7 +265,7 @@ mod tests {
     #[test]
     #[ignore = "人が形を見るための画面の書き出し"]
     fn dump_prototypes() {
-        for pick in [PICK_DIG, PICK_SAND, PICK_HANABI] {
+        for pick in FRESH.iter().chain(&OTHERS).map(|e| e.3) {
             let mut game = ProtoGame::new();
             game.open(pick);
             for _ in 0..20 {
