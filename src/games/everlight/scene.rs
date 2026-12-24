@@ -20,14 +20,14 @@ use super::state::{
     ENEMY_BULLET_RADIUS, KILL_EFFECT_TICKS, LANE_HALF_WIDTH, LANTERN_Y, SHAKE_TICKS, SPAWN_Y, WORLD_H, WORLD_W,
 };
 
-const FLAME_CORE: Rgb = [1.0, 0.96, 0.82];
-const FLAME: Rgb = [1.0, 0.72, 0.30];
-const EMBER: Rgb = [1.0, 0.48, 0.16];
-const DANGER: Rgb = [1.0, 0.24, 0.22];
+pub(super) const FLAME_CORE: Rgb = [1.0, 0.96, 0.82];
+pub(super) const FLAME: Rgb = [1.0, 0.72, 0.30];
+pub(super) const EMBER: Rgb = [1.0, 0.48, 0.16];
+pub(super) const DANGER: Rgb = [1.0, 0.24, 0.22];
 /// 光の外にいる魔物の体。夜空よりわずかに明るいだけの影にする。
 const SHADOW: Rgb = [0.13, 0.15, 0.24];
 const STEEL: Rgb = [0.59, 0.63, 0.75];
-const NIGHT: Rgb = [0.55, 0.62, 0.85];
+pub(super) const NIGHT: Rgb = [0.55, 0.62, 0.85];
 
 /// 敵を当たり判定の半径に対してどれだけの大きさで描くか。弾にも太さがあり、
 /// 実際に当たるのは半径より少し外側なので、その見た目に合わせて大きめに描く。
@@ -38,7 +38,7 @@ const ENEMY_DRAW_SCALE: f32 = 1.55;
 /// 戦場の縦横比は端末の形で変わるため、ワールド座標の円をそのまま描くと
 /// 縦か横に潰れる。位置は縦横別々に、大きさは面積を保つ1つの倍率で変換する
 /// ことで、どの画面でも丸いものが丸く見える。
-struct View {
+pub(super) struct View {
     sx: f32,
     sy: f32,
     scale: f32,
@@ -46,17 +46,17 @@ struct View {
 }
 
 impl View {
-    fn new(field: &DotField, shake: (f64, f64)) -> Self {
+    pub(super) fn new(field: &DotField, shake: (f64, f64)) -> Self {
         let sx = field.width() as f32 / WORLD_W as f32;
         let sy = field.height() as f32 / WORLD_H as f32;
         Self { sx, sy, scale: (sx * sy).sqrt(), shift: (shake.0 as f32 * sx, shake.1 as f32 * sy) }
     }
 
-    fn at(&self, (x, y): (f64, f64)) -> (f32, f32) {
+    pub(super) fn at(&self, (x, y): (f64, f64)) -> (f32, f32) {
         (x as f32 * self.sx + self.shift.0, y as f32 * self.sy + self.shift.1)
     }
 
-    fn len(&self, world: f64) -> f32 {
+    pub(super) fn len(&self, world: f64) -> f32 {
         (world as f32 * self.scale).max(0.7)
     }
 }
@@ -77,7 +77,7 @@ pub fn compose(state: &EverlightState, area: Rect) -> DotField {
     let lantern_x = state.lantern_draw_x();
 
     draw_stars(&mut field, time);
-    draw_beam(&mut field, &view, lantern_x, light, time);
+    draw_beam(&mut field, &view, lantern_x, AIM_HALF_WIDTH, light, time);
     draw_telegraphs(state, &mut field, &view, time);
     draw_area_weapons(state, &mut field, &view, lantern_x, time);
     for enemy in &state.enemies {
@@ -88,7 +88,7 @@ pub fn compose(state: &EverlightState, area: Rect) -> DotField {
     draw_projectiles(state, &mut field, &view);
     draw_chests(state, &mut field, &view, time);
     draw_enemy_bullets(state, &mut field, &view, time);
-    draw_lantern(state, &mut field, &view, lantern_x, light, time);
+    draw_lantern(&mut field, &view, lantern_x, light, state.lantern_hurt_flash.is_active(), time);
 
     if state.pending_boons.is_some() {
         field.dim(0.3);
@@ -110,26 +110,26 @@ fn shake_offset(state: &EverlightState) -> (f64, f64) {
 
 /// 0.0〜1.0 の決まった値。同じ入力からは常に同じ値を返すので、フレームごとに
 /// 点が別の場所へ飛ばない。
-fn hash(a: i32, b: i32) -> f32 {
+pub(super) fn hash(a: i32, b: i32) -> f32 {
     let mut h = (a as u32).wrapping_mul(0x9E37_79B1) ^ (b as u32).wrapping_mul(0x85EB_CA77);
     h = (h ^ (h >> 15)).wrapping_mul(0x2C1B_3C6D);
     h = (h ^ (h >> 12)).wrapping_mul(0x297A_2D39);
     ((h ^ (h >> 15)) & 0xFFFF) as f32 / 65535.0
 }
 
-fn rgb_of(color: Color) -> Rgb {
+pub(super) fn rgb_of(color: Color) -> Rgb {
     match color {
         Color::Rgb(r, g, b) => rgb(r, g, b),
         _ => FLAME_CORE,
     }
 }
 
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+pub(super) fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
-fn draw_stars(field: &mut DotField, time: f32) {
+pub(super) fn draw_stars(field: &mut DotField, time: f32) {
     let (w, h) = (field.width() as i32, field.height() as i32);
     let count = w * h / 420;
     for i in 0..count {
@@ -144,12 +144,11 @@ fn draw_stars(field: &mut DotField, time: f32) {
     }
 }
 
-/// 灯の真上に立つ光の柱。自動照準の武器が届くのはこの中だけ
-/// (`AIM_HALF_WIDTH`) なので、点を置く幅を判定の幅と一致させる。濃淡は点の
-/// 粗密で作り、上へ行くほどまばらに夜へ溶ける。
-fn draw_beam(field: &mut DotField, view: &View, lantern_x: f64, light: f32, time: f32) {
+/// 灯の真上に立つ光の柱。`half_width` には灯が届く判定の半幅を渡し、照らす幅と
+/// 一致させる。濃淡は点の粗密で作り、上へ行くほどまばらに夜へ溶ける。
+pub(super) fn draw_beam(field: &mut DotField, view: &View, lantern_x: f64, half_width: f64, light: f32, time: f32) {
     let (cx, ground) = view.at((lantern_x, LANTERN_Y));
-    let half = AIM_HALF_WIDTH as f32 * view.sx;
+    let half = half_width as f32 * view.sx;
     let power = 0.45 + 0.55 * light;
     for y in 0..field.height() as i32 {
         let up = (ground - y as f32) / ground.max(1.0);
@@ -247,7 +246,7 @@ fn draw_area_weapons(state: &EverlightState, field: &mut DotField, view: &View, 
     }
 }
 
-fn ring(field: &mut DotField, (cx, cy): (f32, f32), r: f32, color: Rgb, strength: f32) {
+pub(super) fn ring(field: &mut DotField, (cx, cy): (f32, f32), r: f32, color: Rgb, strength: f32) {
     let steps = (r * TAU).ceil().max(6.0) as i32;
     for i in 0..steps {
         let a = i as f32 / steps as f32 * TAU;
@@ -374,20 +373,44 @@ fn body_at(kind: EnemyKind, u: f32, v: f32, time: f32) -> Option<Part> {
 }
 
 fn draw_enemy(state: &EverlightState, field: &mut DotField, view: &View, enemy: &Enemy, lantern_x: f64, time: f32) {
-    let world = state.enemy_draw_pos(enemy);
-    let (cx, cy) = view.at(world);
-    let r = view.len(enemy.kind.radius()) * ENEMY_DRAW_SCALE;
-    // 光の柱の外にいる敵は影と目だけにして、「照らさないと撃てない」ことを
-    // 見た目で伝える。
-    let off = (world.0 - lantern_x).abs() - enemy.kind.radius();
-    let lit = 1.0 - smoothstep(AIM_HALF_WIDTH as f32 - 1.0, AIM_HALF_WIDTH as f32 + 1.0, off as f32);
-    let tint = rgb_of(enemy.kind.color());
+    let at = state.enemy_draw_pos(enemy);
+    let off = (at.0 - lantern_x).abs() - enemy.kind.radius();
+    draw_shade(
+        field,
+        view,
+        &Shade {
+            kind: enemy.kind,
+            id: enemy.id,
+            at,
+            lit: 1.0 - smoothstep(AIM_HALF_WIDTH as f32 - 1.0, AIM_HALF_WIDTH as f32 + 1.0, off as f32),
+            hurt: enemy.hurt_flash.is_active(),
+            health: (enemy.hp as f32 / enemy.max_hp.max(1) as f32).clamp(0.0, 1.0),
+        },
+        time,
+    );
+}
+
+/// 描く魔物1体。
+pub(super) struct Shade {
+    pub kind: EnemyKind,
+    pub id: u32,
+    pub at: (f64, f64),
+    /// 照らされ具合 (0..=1)。光の外の魔物は影と目だけにして、「照らさないと
+    /// 倒せない」ことを見た目で伝える。
+    pub lit: f32,
+    pub hurt: bool,
+    pub health: f32,
+}
+
+pub(super) fn draw_shade(field: &mut DotField, view: &View, shade: &Shade, time: f32) {
+    let &Shade { kind, lit, hurt, health, .. } = shade;
+    let (cx, cy) = view.at(shade.at);
+    let r = view.len(kind.radius()) * ENEMY_DRAW_SCALE;
+    let tint = rgb_of(kind.color());
     // 装甲を持つ兵は、体を鋼の色にして盾だけを弱点の色で光らせる。
-    let color = if enemy.kind.weak_to().is_some() { STEEL } else { tint };
-    let hurt = enemy.hurt_flash.is_active();
-    let health = (enemy.hp as f32 / enemy.max_hp.max(1) as f32).clamp(0.0, 1.0);
-    let id = enemy.id as i32;
-    let phase = time + (enemy.id % 64) as f32;
+    let color = if kind.weak_to().is_some() { STEEL } else { tint };
+    let id = shade.id as i32;
+    let phase = time + (shade.id % 64) as f32;
 
     if lit > 0.0 {
         field.glow(cx, cy, r * 1.7, color, 0.22 * lit);
@@ -397,9 +420,9 @@ fn draw_enemy(state: &EverlightState, field: &mut DotField, view: &View, enemy: 
     for dy in -reach..=reach {
         for dx in -reach..=reach {
             let (u, v) = (dx as f32 / r, dy as f32 / r);
-            let Some(part) = body_at(enemy.kind, u, v, phase) else {
+            let Some(part) = body_at(kind, u, v, phase) else {
                 // 輪郭の外を1点ぶん暗く縁取り、重なった体が1つに見えないようにする。
-                if body_at(enemy.kind, u * 0.84, v * 0.84, phase).is_some() {
+                if body_at(kind, u * 0.84, v * 0.84, phase).is_some() {
                     field.cover(ix + dx, iy + dy, [0.02, 0.02, 0.04], 0.75);
                 }
                 continue;
@@ -431,43 +454,51 @@ fn draw_embers(state: &EverlightState, field: &mut DotField, view: &View, time: 
         // 消える直前は明滅して「急げ」を伝える。
         let fading = !drop.caught && drop.rest_ticks <= EMBER_FADE_TICKS;
         let alive = if fading { 0.35 + 0.45 * (time * 2.2).sin().abs() } else { 1.0 };
-        let (x, y) = view.at(state.ember_draw_pos(drop));
-        let flicker = 0.85 + 0.15 * (time * 1.3 + i as f32 * 1.7).sin();
         // 残光を持つ残り火だけ大きく明るい。
-        let r = view.len(if drop.ember > 0 { 2.6 } else { 1.9 });
-        field.glow(x, y, r * 1.9, EMBER, 0.75 * alive * flicker);
-        field.glow(x, y, r * 0.8, FLAME_CORE, 1.0 * alive);
+        let size = if drop.ember > 0 { 2.6 } else { 1.9 };
+        draw_ember(field, view, state.ember_draw_pos(drop), size, alive, time + i as f32 * 1.3);
     }
+}
+
+pub(super) fn draw_ember(field: &mut DotField, view: &View, at: (f64, f64), size: f64, alive: f32, time: f32) {
+    let (x, y) = view.at(at);
+    let r = view.len(size);
+    field.glow(x, y, r * 1.9, EMBER, 0.75 * alive * (0.85 + 0.15 * (time * 1.3).sin()));
+    field.glow(x, y, r * 0.8, FLAME_CORE, alive);
 }
 
 fn draw_bursts(state: &EverlightState, field: &mut DotField, view: &View) {
     for effect in &state.kill_effects {
         let elapsed = (KILL_EFFECT_TICKS - effect.ticks_left.min(KILL_EFFECT_TICKS)) as f64 + state.frame_alpha;
         let t = (elapsed / (KILL_EFFECT_TICKS + 1) as f64).clamp(0.0, 1.0) as f32;
-        let (cx, cy) = view.at((effect.x, effect.y));
-        let r = view.len(effect.radius);
-        let color = rgb_of(effect.color);
-        // 砕けた瞬間の閃光。
-        if t < 0.35 {
-            field.glow(cx, cy, r * 2.4, mix(color, [1.0; 3], 0.5), 0.9 * (1.0 - t / 0.35));
-        }
-        // 破片は外へ飛びながら遅くなり、灰になって消える。大きい敵ほど多く、
-        // 遠くまで飛ぶので、何を倒したかが見分けられる。
-        let shards = 8 + (r * 3.0) as i32;
-        let seed = (effect.x * 13.0 + effect.y * 7.0) as i32;
-        let eased = 1.0 - (1.0 - t).powi(3);
-        for i in 0..shards {
-            let speed = 0.35 + 0.65 * hash(seed, i);
-            let angle = TAU * (i as f32 + hash(seed, i + 99)) / shards as f32;
-            let reach = r * 0.3 + (r * 1.8 + 5.0) * eased * speed;
-            let left = (1.0 - t / (0.55 + 0.45 * speed)).max(0.0);
-            field.add(
-                (cx + angle.cos() * reach) as i32,
-                (cy + angle.sin() * reach) as i32,
-                mix(EMBER, color, left),
-                left,
-            );
-        }
+        draw_burst(field, view, (effect.x, effect.y), effect.radius, rgb_of(effect.color), t);
+    }
+}
+
+/// 砕ける瞬間。`t` は 0→1 で進む。
+pub(super) fn draw_burst(field: &mut DotField, view: &View, at: (f64, f64), radius: f64, color: Rgb, t: f32) {
+    let (cx, cy) = view.at(at);
+    let r = view.len(radius);
+    // 砕けた瞬間の閃光。
+    if t < 0.35 {
+        field.glow(cx, cy, r * 2.4, mix(color, [1.0; 3], 0.5), 0.9 * (1.0 - t / 0.35));
+    }
+    // 破片は外へ飛びながら遅くなり、灰になって消える。大きい敵ほど多く、
+    // 遠くまで飛ぶので、何を倒したかが見分けられる。
+    let shards = 8 + (r * 3.0) as i32;
+    let seed = (at.0 * 13.0 + at.1 * 7.0) as i32;
+    let eased = 1.0 - (1.0 - t).powi(3);
+    for i in 0..shards {
+        let speed = 0.35 + 0.65 * hash(seed, i);
+        let angle = TAU * (i as f32 + hash(seed, i + 99)) / shards as f32;
+        let reach = r * 0.3 + (r * 1.8 + 5.0) * eased * speed;
+        let left = (1.0 - t / (0.55 + 0.45 * speed)).max(0.0);
+        field.add(
+            (cx + angle.cos() * reach) as i32,
+            (cy + angle.sin() * reach) as i32,
+            mix(EMBER, color, left),
+            left,
+        );
     }
 }
 
@@ -517,17 +548,9 @@ fn draw_enemy_bullets(state: &EverlightState, field: &mut DotField, view: &View,
 }
 
 /// 灯。残量が減ると炎が縮み、光も弱まる。
-fn draw_lantern(
-    state: &EverlightState,
-    field: &mut DotField,
-    view: &View,
-    lantern_x: f64,
-    light: f32,
-    time: f32,
-) {
+pub(super) fn draw_lantern(field: &mut DotField, view: &View, lantern_x: f64, light: f32, hurt: bool, time: f32) {
     let (cx, cy) = view.at((lantern_x, LANTERN_Y));
     let flicker = 0.92 + 0.05 * (time * 0.9).sin() + 0.03 * (time * 2.3).sin();
-    let hurt = state.lantern_hurt_flash.is_active();
     let (glow, core) = if hurt { (DANGER, [1.0; 3]) } else { (FLAME, FLAME_CORE) };
     field.glow(cx, cy, view.len(13.0) * (0.6 + 0.4 * light) * flicker, glow, 0.7);
 
@@ -582,7 +605,7 @@ mod tests {
         state.lantern.prev_x = state.lantern.x;
         let mut field = DotField::for_area(area());
         let view = View::new(&field, (0.0, 0.0));
-        draw_beam(&mut field, &view, state.lantern.x, 1.0, 0.0);
+        draw_beam(&mut field, &view, state.lantern.x, AIM_HALF_WIDTH, 1.0, 0.0);
         let half_height = field.height() / 2;
         let lit: Vec<usize> = (0..field.width())
             .filter(|&x| (0..half_height).any(|y| field.brightness(x, y) > 0.0))

@@ -34,17 +34,17 @@ const EMBER_COLOR: Color = Color::Rgb(120, 90, 40);
 
 /// 残り火と、それを拾って伸びる育ちゲージの色。拾った物がどこへ溜まるかを
 /// 色だけで結びつける。
-const GROWTH_COLOR: Color = Color::Rgb(255, 150, 60);
+pub(super) const GROWTH_COLOR: Color = Color::Rgb(255, 150, 60);
 
 /// 灯の光の色。残量・見出し・獲得したものに使う。
-const LIGHT_COLOR: Color = Color::Rgb(255, 196, 96);
-const DANGER_COLOR: Color = Color::Rgb(255, 84, 72);
+pub(super) const LIGHT_COLOR: Color = Color::Rgb(255, 196, 96);
+pub(super) const DANGER_COLOR: Color = Color::Rgb(255, 84, 72);
 /// 枠線。戦場の点描より前へ出ないよう、背景に近い暗さにする。
 const FRAME_COLOR: Color = Color::Rgb(58, 56, 72);
-const QUIET_COLOR: Color = Color::Rgb(150, 148, 160);
-const DIM_COLOR: Color = Color::Rgb(104, 102, 116);
+pub(super) const QUIET_COLOR: Color = Color::Rgb(150, 148, 160);
+pub(super) const DIM_COLOR: Color = Color::Rgb(104, 102, 116);
 /// 今すぐ押せるもの。
-const READY_COLOR: Color = Color::Rgb(236, 232, 224);
+pub(super) const READY_COLOR: Color = Color::Rgb(236, 232, 224);
 /// 灯がこの割合以下になったら危険の色にする。
 const LOW_LIGHT_RATIO: f64 = 1.0 / 3.0;
 
@@ -162,7 +162,7 @@ fn growth_gauge_line(state: &EverlightState, inner_width: u16) -> Line<'static> 
 
 /// 見出し・ゲージ・値の1行。灯の残量と育ちを同じ形で並べ、長さだけで
 /// 読み比べられるようにする。
-fn gauge_line(label: &str, ratio: f64, amount: &str, width: u16, color: Color, amount_color: Color) -> Line<'static> {
+pub(super) fn gauge_line(label: &str, ratio: f64, amount: &str, width: u16, color: Color, amount_color: Color) -> Line<'static> {
     /// 値の桁数が変わってもゲージの長さが動かないよう、右側に取っておく幅。
     const AMOUNT_WIDTH: usize = 9;
     let reserved = if amount.is_empty() { 0 } else { AMOUNT_WIDTH };
@@ -183,25 +183,28 @@ fn battlefield_block(is_narrow: bool) -> Block<'static> {
         .border_style(Style::default().fg(FRAME_COLOR))
 }
 
+/// 戦場をなぞって灯を動かす操作を、1列ごとに登録する。
+pub(super) fn register_steering(f: &mut Frame, field: Rect, cs: &mut ClickState, enabled: bool) {
+    let enabled = enabled && field.width > 0 && field.height > 0;
+    export_steer_rect_to_js(enabled.then_some(field));
+    if !enabled {
+        return;
+    }
+    for col in 0..field.width {
+        let ratio = (col as f64 + 0.5) / field.width as f64;
+        let column = Rect::new(field.x + col, field.y, 1, field.height);
+        Clickable::new(Block::default(), actions::steer_action(ratio)).render(f, column, cs);
+    }
+}
+
 fn render_battlefield(state: &EverlightState, f: &mut Frame, area: Rect, click_state: &Rc<RefCell<ClickState>>) {
     let is_narrow = is_narrow_layout(area.width);
     let block = battlefield_block(is_narrow);
     let inner = block.inner(area);
 
-    if inner.width > 0 && inner.height > 0 {
-        let mut cs = click_state.borrow_mut();
-        // 選択モーダルの裏では登録しない。なぞっていた指がモーダルの上を
-        // 通っても、灯も選択肢も動かないようにする。
-        let steerable = state.pending_boons.is_none();
-        export_steer_rect_to_js(steerable.then_some(inner));
-        if steerable {
-            for col in 0..inner.width {
-                let ratio = (col as f64 + 0.5) / inner.width as f64;
-                let column = Rect::new(inner.x + col, inner.y, 1, inner.height);
-                Clickable::new(Block::default(), actions::steer_action(ratio)).render(f, column, &mut cs);
-            }
-        }
-    }
+    // 選択モーダルの裏では登録しない。なぞっていた指がモーダルの上を
+    // 通っても、灯も選択肢も動かないようにする。
+    register_steering(f, inner, &mut click_state.borrow_mut(), state.pending_boons.is_none());
 
     f.render_widget(block, area);
     scene::compose(state, inner).present(f, inner);
@@ -244,7 +247,7 @@ fn render_battlefield(state: &EverlightState, f: &mut Frame, area: Rect, click_s
 /// metropolis の `metropolisPanelRect` と同じ理由で、別の画面へ移った後の
 /// 古い矩形を無視させるため。
 #[cfg(target_arch = "wasm32")]
-fn export_steer_rect_to_js(area: Option<Rect>) {
+pub(super) fn export_steer_rect_to_js(area: Option<Rect>) {
     use js_sys::{Object, Reflect};
     use web_sys::wasm_bindgen::JsValue;
     let Some(win) = web_sys::window() else { return };
@@ -263,7 +266,7 @@ fn export_steer_rect_to_js(area: Option<Rect>) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn export_steer_rect_to_js(_area: Option<Rect>) {}
+pub(super) fn export_steer_rect_to_js(_area: Option<Rect>) {}
 
 /// 戦場が画面から消える時に呼ぶ。なぞる操作を直ちに無効にし、グリッドの
 /// 背面に敷いた点描も片付ける。
@@ -654,10 +657,11 @@ fn camp_prepare_list(state: &EverlightState) -> ClickableList<'static> {
 
     let cta_style = Style::default().fg(Color::Black).bg(LIGHT_COLOR).add_modifier(Modifier::BOLD);
     cl.push_clickable(Line::from(Span::styled("  ▶ 夜番へ出る  ", cta_style)), actions::CAMP_START_VIGIL);
-    cl.push(Line::from(Span::styled(
-        "    灯を持って魔物の群れを迎え撃つ",
-        Style::default().fg(DIM_COLOR),
-    )));
+    cl.push(Line::from(""));
+    cl.push_clickable(
+        Line::from(Span::styled("  ▶ 短い夜を重ねる（試作）  ", Style::default().fg(LIGHT_COLOR).add_modifier(Modifier::BOLD))),
+        actions::SHORT_NIGHT_OPEN,
+    );
     cl.push(Line::from(""));
     cl
 }

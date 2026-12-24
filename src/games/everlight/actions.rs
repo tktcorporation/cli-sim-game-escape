@@ -39,6 +39,14 @@ pub const CAMP_LANTERN_TYPE_NEXT: u16 = 33;
 pub const CAMP_WEAPON_DETAIL_CONFIRM: u16 = 34;
 pub const CAMP_WEAPON_DETAIL_CLOSE: u16 = 35;
 
+/// 短夜 (`short_night`) の操作。
+pub const SHORT_NIGHT_OPEN: u16 = 40;
+pub const SHORT_NIGHT_GO: u16 = 41;
+pub const SHORT_NIGHT_LEAVE: u16 = 42;
+pub const SHORT_NIGHT_END: u16 = 43;
+/// 灯の木の節: action_id = SHORT_NIGHT_NODE_BASE + `Node::index()` (13件)。
+pub const SHORT_NIGHT_NODE_BASE: u16 = 50;
+
 /// 夜番中に自ら拠点へ撤退する。灯が0になった時と同じ後処理を共有する。
 pub const RETREAT_TO_CAMP: u16 = 7;
 

@@ -16,6 +16,7 @@ pub mod effects;
 pub mod logic;
 pub mod render;
 mod scene;
+pub mod short_night;
 pub mod save;
 pub mod state;
 
@@ -36,6 +37,7 @@ use crate::time;
 
 use actions::*;
 use effects::EverlightEffects;
+use short_night::logic::{Node, ShortNight};
 use state::{Phase, WORLD_W};
 
 pub struct EverlightGame {
@@ -44,6 +46,8 @@ pub struct EverlightGame {
     prev: Cell<PrevSnapshot>,
     frame_clock: FrameClock,
     save_countdown: u32,
+    /// 短夜を遊んでいる間だけ `Some`。入力・時間・描画をすべて引き受ける。
+    short_night: Option<ShortNight>,
 }
 
 /// 前フレームのカウンタのスナップショット。render 毎に差分を見て演出を
@@ -151,10 +155,116 @@ impl EverlightGame {
             prev: Cell::new(prev),
             frame_clock: FrameClock::new(),
             save_countdown: save::AUTOSAVE_INTERVAL,
+            short_night: None,
+        }
+    }
+
+    fn open_short_night(&mut self) -> bool {
+        #[allow(unused_mut)]
+        let mut game = ShortNight::default();
+        #[cfg(target_arch = "wasm32")]
+        if let Some(progress) = short_night::save::load() {
+            game.progress = progress;
+        }
+        self.short_night = Some(game);
+        sound::play(sound::SELECT);
+        true
+    }
+
+    fn save_short_night(&self) {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(game) = &self.short_night {
+            short_night::save::save(&game.progress);
+        }
+    }
+
+    /// 短夜の操作。キーも同じIDへ写して1か所で扱う。
+    fn act_in_short_night(&mut self, action_id: u16) -> bool {
+        let Some(game) = &mut self.short_night else { return false };
+        if game.night.is_some() {
+            if let Some(ratio) = steer_ratio(action_id) {
+                game.steer(ratio * WORLD_W);
+                return true;
+            }
+            if action_id == SHORT_NIGHT_END {
+                game.end_early();
+                return true;
+            }
+            return false;
+        }
+        match action_id {
+            SHORT_NIGHT_GO => {
+                game.start_night();
+                sound::play(sound::SELECT);
+            }
+            SHORT_NIGHT_LEAVE => {
+                self.save_short_night();
+                self.short_night = None;
+                short_night::render::leave();
+                sound::play(sound::CLICK);
+            }
+            id => {
+                let Some(node) = id.checked_sub(SHORT_NIGHT_NODE_BASE).and_then(|i| Node::from_index(i as usize)) else {
+                    return false;
+                };
+                game.focus = Some(node);
+                sound::play(if game.progress.buy(node) { sound::PURCHASE } else { sound::CLICK });
+                self.save_short_night();
+            }
+        }
+        true
+    }
+
+    fn tick_short_night(&mut self, delta_ticks: u32) {
+        let Some(game) = &mut self.short_night else { return };
+        for _ in 0..delta_ticks {
+            let before = game.night.as_ref().map(|n| (n.tally, n.afterglow.is_some(), n.moon_felled));
+            game.tick();
+            let after = game.night.as_ref().map(|n| (n.tally, n.afterglow.is_some(), n.moon_felled));
+            let (Some((was, was_out, _)), Some((now, is_out, dawn))) = (before, after) else {
+                if before.is_some() {
+                    // 夜が終わり、持ち帰りが確定した。
+                    self.save_short_night();
+                }
+                break;
+            };
+            if is_out && !was_out {
+                sound::play(if dawn { sound::VICTORY } else { sound::DEFEAT });
+                continue;
+            }
+            if now.leaks > was.leaks {
+                sound::play(sound::DAMAGE);
+            }
+            if now.meteors > was.meteors {
+                sound::play(sound::CRITICAL);
+            }
+            if now.kills > was.kills {
+                sound::play(sound::KILL);
+            }
+            if now.embers > was.embers {
+                sound::play(sound::EMBER);
+            }
         }
     }
 
     fn handle_key(&mut self, ch: char) -> bool {
+        if let Some(game) = &mut self.short_night {
+            let in_night = game.night.is_some();
+            return match ch {
+                'h' if in_night => {
+                    game.nudge(-9.0);
+                    true
+                }
+                'l' if in_night => {
+                    game.nudge(9.0);
+                    true
+                }
+                'r' if in_night => self.act_in_short_night(SHORT_NIGHT_END),
+                ' ' if !in_night => self.act_in_short_night(SHORT_NIGHT_GO),
+                'q' if !in_night => self.act_in_short_night(SHORT_NIGHT_LEAVE),
+                _ => false,
+            };
+        }
         if self.state.pending_boons.is_some() {
             return match ch {
                 '1' => self.choose_boon_and_notify(0),
@@ -229,6 +339,9 @@ impl EverlightGame {
     }
 
     fn handle_click(&mut self, action_id: u16) -> bool {
+        if self.short_night.is_some() {
+            return self.act_in_short_night(action_id);
+        }
         if self.state.pending_boons.is_some() {
             if (BOON_OPTION_BASE..BOON_OPTION_BASE + 3).contains(&action_id) {
                 return self.choose_boon_and_notify((action_id - BOON_OPTION_BASE) as usize);
@@ -257,6 +370,7 @@ impl EverlightGame {
                     sound::play(sound::SELECT);
                     true
                 }
+                SHORT_NIGHT_OPEN => self.open_short_night(),
                 CAMP_SCROLL_UP => {
                     adjust_scroll(&self.state.camp_scroll, -3);
                     true
@@ -435,6 +549,10 @@ impl Game for EverlightGame {
     }
 
     fn tick(&mut self, delta_ticks: u32) {
+        if self.short_night.is_some() {
+            self.tick_short_night(delta_ticks);
+            return;
+        }
         let was_vigil = self.state.phase == Phase::Vigil;
         let before = SoundCounters::capture(&self.state);
         let prev_max_unlocked_rank = self.state.camp.max_unlocked_rank;
@@ -457,12 +575,20 @@ impl Game for EverlightGame {
     }
 
     fn set_frame_alpha(&mut self, alpha: f64) {
+        if let Some(game) = &mut self.short_night {
+            game.frame_alpha = alpha;
+        }
         // 選択モーダルの間はtickが止まる。補間も止めないと、同じ1tickぶんの
         // 動きを繰り返し描いて震えて見える。
         self.state.frame_alpha = if self.state.pending_boons.is_some() { 1.0 } else { alpha };
     }
 
     fn on_leave(&mut self) {
+        if let Some(game) = &mut self.short_night {
+            game.settle();
+            self.save_short_night();
+            self.short_night = None;
+        }
         // qキーやグローバル戻るボタンでの離脱はこのインスタンスを破棄する
         // (main.rsがAppStateを丸ごと差し替える) ため、夜番中に離脱すると
         // end_vigilを経ないまま自己ベストが確定せず終わる — 獲得ember
@@ -474,6 +600,10 @@ impl Game for EverlightGame {
     }
 
     fn render(&self, f: &mut Frame, area: Rect, click_state: &Rc<RefCell<ClickState>>) {
+        if let Some(game) = &self.short_night {
+            short_night::render::render(game, f, area, click_state);
+            return;
+        }
         self.detect_transitions(area);
         render::render(&self.state, f, area, click_state);
         let elapsed = self.frame_clock.elapsed(time::now_ms().unwrap_or(0.0));

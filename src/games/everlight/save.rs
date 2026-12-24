@@ -193,6 +193,7 @@ pub fn delete_save() {
     if let Some(storage) = get_storage() {
         let _ = storage.remove_item(STORAGE_KEY);
     }
+    super::short_night::save::delete();
 }
 
 #[cfg(test)]
