@@ -69,6 +69,11 @@ impl DotField {
         }
     }
 
+    /// 今の色。面の外は暗闇。
+    pub fn get(&self, x: i32, y: i32) -> Rgb {
+        self.index(x, y).map_or([0.0; 3], |i| self.dots[i])
+    }
+
     /// 光を足す。重なるほど明るくなる。
     pub fn add(&mut self, x: i32, y: i32, color: Rgb, strength: f32) {
         if let Some(i) = self.index(x, y) {

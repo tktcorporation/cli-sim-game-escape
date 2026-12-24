@@ -63,13 +63,23 @@ pub struct ProtoGame {
     seen: Pointer,
 }
 
+#[cfg(target_arch = "wasm32")]
+fn seed() -> u32 {
+    (js_sys::Math::random() * u32::MAX as f64) as u32
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn seed() -> u32 {
+    7
+}
+
 impl ProtoGame {
     pub fn new() -> Self {
         Self { seen: pointer::poll(), ..Self::default() }
     }
 
     fn open(&mut self, pick: u16) -> bool {
-        let seed = crate::time::now_ms().unwrap_or(1.0).to_bits() as u32 | 1;
+        let seed = seed();
         self.active = Some(match pick {
             PICK_DIG => Box::new(dig::Dig::open(seed)),
             PICK_SAND => Box::new(sand::Sand::open(seed)),
@@ -202,5 +212,48 @@ impl Rng {
 
     pub fn below(&mut self, n: usize) -> usize {
         (self.unit() * n as f32) as usize % n.max(1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratzilla::ratatui::{backend::TestBackend, Terminal};
+
+    fn draw(game: &ProtoGame, w: u16, h: u16) -> (String, Rc<RefCell<ClickState>>) {
+        let cs = Rc::new(RefCell::new(ClickState::new()));
+        let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+        t.draw(|f| game.render(f, f.area(), &cs)).unwrap();
+        (crate::tui_inspect::buffer_text(t.backend().buffer()), cs)
+    }
+
+    #[test]
+    fn every_prototype_opens_draws_at_any_size_and_returns_to_the_list() {
+        for pick in [PICK_DIG, PICK_SAND, PICK_HANABI] {
+            let mut game = ProtoGame::new();
+            game.handle_input(&InputEvent::Click(ClickScope::Game(GameChoice::Proto), pick));
+            for (w, h) in [(33, 30), (33, 38), (65, 47), (122, 41), (163, 49), (24, 16), (20, 10)] {
+                game.tick(1);
+                game.set_frame_alpha(0.0);
+                draw(&game, w, h);
+            }
+            game.handle_input(&InputEvent::Key('q'));
+            assert!(game.active.is_none());
+            assert!(draw(&game, 33, 30).0.contains("花火"));
+        }
+    }
+
+    #[test]
+    #[ignore = "人が形を見るための画面の書き出し"]
+    fn dump_prototypes() {
+        for pick in [PICK_DIG, PICK_SAND, PICK_HANABI] {
+            let mut game = ProtoGame::new();
+            game.open(pick);
+            for _ in 0..20 {
+                game.tick(1);
+                game.set_frame_alpha(0.0);
+            }
+            eprintln!("{}\n", draw(&game, 33, 34).0);
+        }
     }
 }

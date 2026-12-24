@@ -893,7 +893,11 @@
       document.addEventListener('mousedown', function(e) {
         if (!e.isTrusted || e.button !== 0) return;
         pointerMouse = isPointInRect(window.dotPointerRect, e.clientX, e.clientY);
-        if (pointerMouse) pressPointer(e.clientX, e.clientY);
+        if (pointerMouse) {
+          // 押したまま動かすと、盤の上の文字が青く選択されてしまう。
+          e.preventDefault();
+          pressPointer(e.clientX, e.clientY);
+        }
       });
       document.addEventListener('mousemove', function(e) {
         // 押していない間も位置だけは追い、落とす場所の下見に使う。

@@ -42,7 +42,8 @@ pub fn render(s: &State, f: &mut Frame, area: Rect, cs: &mut ClickState) -> Opti
     if let Some(age) = s.over.filter(|&a| a > 30) {
         result(s, f, field, cs, age);
     }
-    Some(field)
+    // ボタンを出している間は面を手放す。指を面が受け取るとボタンに届かない。
+    s.over.is_none().then_some(field)
 }
 
 fn comma(n: u32) -> String {

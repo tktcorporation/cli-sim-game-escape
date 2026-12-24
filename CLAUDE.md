@@ -16,7 +16,10 @@ Ratzilla (ratatui wrapper) を使用し、10 ticks/sec の固定タイムステ�
 - `src/games/mod.rs` — Game trait (handle_input, tick, render)
 - `src/games/cookie/` — Cookie Factory ゲーム
 - `src/games/starringe/` — 星環ゲーム
+- `src/games/proto/` — 触って比べるための試作 (掘る / 砂 / 花火)。セーブは `proto_*` に分け、
+  既存ゲームと混ぜない
 - `src/input.rs` — クリック/タップ座標変換
+- `src/pointer.rs` — 点描の面を押す・引く・離す連続操作の読み取り
 - `src/time.rs` — 固定タイムステップ (10 ticks/sec)
 
 ### Design Principles
@@ -56,6 +59,11 @@ Ratzilla (ratatui wrapper) を使用し、10 ticks/sec の固定タイムステ�
 `window.everlightSteerRect` へ書き出し、その中で始まった指の動きを、指の位置
 への mousedown に変換する。戦場が画面から消える時は矩形を必ず消すこと
 （残すと、なぞり続けた指が次の画面のボタンを押す）。
+
+指やマウスの位置を毎フレーム読む操作 (試作の「引いて動かし、離して決める」) は
+`src/pointer.rs` を使う。`window.dotPointerRect` の中で始まった動きは JS が
+受け取り、タップにもスワイプにも変換しない。そのため面の上にボタンを重ねる
+画面では、矩形を消してからボタンを出すこと (残すとボタンが押せない)。
 
 二重発火防止は二重防御:
 - JS 側で `touchstart` 内 `e.preventDefault()` によりブラウザの compatibility mouse event を抑制

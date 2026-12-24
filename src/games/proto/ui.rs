@@ -74,7 +74,7 @@ pub fn render_picker(f: &mut Frame, area: Rect, cs: &mut ClickState, ids: [u16; 
         ("花火", "1つの火で、空を埋める", Color::Rgb(255, 120, 150)),
     ];
     let height = ((area.height.saturating_sub(4)) / 3).clamp(3, 6);
-    for (i, ((name, hint, tone), id)) in entries.into_iter().zip(ids).take(2).enumerate() {
+    for (i, ((name, hint, tone), id)) in entries.into_iter().zip(ids).enumerate() {
         let y = area.y + 3 + i as u16 * height;
         if y + height > area.y + area.height {
             break;
