@@ -293,6 +293,14 @@ pub struct Night {
     next_id: u32,
 }
 
+impl Night {
+    /// いま夜が終わったら持ち帰れる火種。灯へ飛んでいる途中のものも、もう
+    /// 拾ったものとして数える。
+    fn carried(&self) -> u64 {
+        self.gained + self.embers.iter().filter(|e| e.caught).map(|e| e.value).sum::<u64>()
+    }
+}
+
 /// 直前の夜の結果。木の画面の見出しに使う。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Outcome {
@@ -407,14 +415,15 @@ impl ShortNight {
     pub fn banked(&self) -> Progress {
         let mut p = self.progress.clone();
         if let Some(night) = &self.night {
-            p.embers += night.gained;
+            p.embers += night.carried();
         }
         p
     }
 
     /// 夜の途中で離れても、拾ったぶんは失わせない。
     pub fn settle(&mut self) {
-        let Some(night) = self.night.take() else { return };
+        let Some(mut night) = self.night.take() else { return };
+        pocket_caught(&mut night);
         self.guard = TREE_GUARD_TICKS;
         let p = &mut self.progress;
         p.embers += night.gained;
@@ -719,9 +728,8 @@ fn fell(n: &mut Night, p: &Progress, s: &Shade) {
     }
 }
 
-/// 灯へ飛んでいる途中の火種は、もう拾ったものとして数える。
 fn pocket_caught(n: &mut Night) {
-    n.gained += n.embers.iter().filter(|e| e.caught).map(|e| e.value).sum::<u64>();
+    n.gained = n.carried();
     n.embers.retain(|e| !e.caught);
 }
 
@@ -791,10 +799,16 @@ mod tests {
         let night = game.night.as_mut().unwrap();
         let ember = |caught, value| Ember { x: 10.0, y: 20.0, prev: (10.0, 20.0), value, rest_ticks: 30, caught };
         night.embers = vec![ember(true, 7), ember(false, 100)];
+        assert_eq!(game.banked().embers, 7, "途中の保存にも含める");
+        // 切り上げても、メニューへ直接離れても、同じだけ残る。
+        let mut left = game.clone();
+        left.settle();
         game.end_early();
         game.tick();
-        assert_eq!(game.progress.embers, 7);
-        assert_eq!(game.last.unwrap().gained, 7);
+        for g in [&game, &left] {
+            assert_eq!(g.progress.embers, 7);
+            assert_eq!(g.last.unwrap().gained, 7);
+        }
     }
 
     #[test]
