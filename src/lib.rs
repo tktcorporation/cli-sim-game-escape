@@ -11,6 +11,7 @@
 pub mod canvas_fx;
 #[cfg(test)]
 pub mod critique;
+pub mod dot_field;
 pub mod effects;
 pub mod games;
 pub mod input;

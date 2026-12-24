@@ -6,8 +6,8 @@
 
 use ratzilla::ratatui::buffer::Buffer;
 use ratzilla::ratatui::layout::Rect;
-use tachyonfx::fx::{self, Glitch};
-use tachyonfx::{Duration, IntoEffect, Motion, SimpleRng};
+use tachyonfx::fx;
+use tachyonfx::{Duration, Motion};
 
 use crate::effects::EffectHost;
 use crate::theme;
@@ -28,38 +28,11 @@ impl EverlightEffects {
         self.host.push(effect, header);
     }
 
-    /// 敵が防衛線を突破した瞬間、戦場側にも軽い警告フラッシュを重ねる。
-    pub fn push_breach(&mut self, battlefield: Rect) {
-        let preset = theme::SETBACK_FLASH;
-        let effect = fx::fade_from_fg(preset.color, Duration::from_millis(preset.duration_ms));
-        self.host.push(effect, battlefield);
-    }
-
-    /// 宝箱を捕まえた瞬間。
-    pub fn push_chest_caught(&mut self, battlefield: Rect) {
-        let preset = theme::ACHIEVEMENT_FLASH;
-        let effect = fx::sweep_in(Motion::UpToDown, 10, 2, preset.color, Duration::from_millis(preset.duration_ms));
-        self.host.push(effect, battlefield);
-    }
-
     /// 波が進んだ瞬間。
     pub fn push_wave_advance(&mut self, header: Rect) {
         let preset = theme::ADVANCE_FLASH;
         let effect = fx::fade_from_fg(preset.color, Duration::from_millis(preset.duration_ms));
         self.host.push(effect, header);
-    }
-
-    /// 魔王が出現した瞬間。威圧感のあるグリッチで異物感を出す。
-    pub fn push_boss_appear(&mut self, battlefield: Rect) {
-        let glitch = Glitch::builder()
-            .rng(SimpleRng::default())
-            .action_ms(30..120)
-            .action_start_delay_ms(0..80)
-            .cell_glitch_ratio(0.3)
-            .build()
-            .into_effect();
-        let effect = fx::with_duration(Duration::from_millis(280), glitch);
-        self.host.push(effect, battlefield);
     }
 
     /// Dawn (夜のマイルストーン最終ボス撃破) を達成した瞬間。他の演出より

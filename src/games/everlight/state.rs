@@ -347,35 +347,28 @@ impl EnemyKind {
         matches!(self, EnemyKind::ShadowWitch | EnemyKind::Serpent)
     }
 
+    /// 照らされた時の体と、砕けた破片の色。青から紫の冷たい色に寄せ、暖色の
+    /// 灯・残り火と、赤い敵弾に混ざらないようにする。装甲系は `weak_to()` の
+    /// 武器の色を持ち、何で割れるかを色で伝える。
     pub fn color(self) -> Color {
         match self {
-            EnemyKind::Wisp => Color::LightBlue,
-            EnemyKind::Husk => Color::Gray,
-            EnemyKind::Swarmling => Color::LightYellow,
-            EnemyKind::Elite => Color::LightMagenta,
-            EnemyKind::Boss => Color::Red,
-            EnemyKind::Sniper => Color::LightRed,
-            // 装甲系はいずれも `weak_to()` の武器と同系色 — 弱点武器の
-            // ヒントを、進化レシピと同じ「色を揃える」作法で示す。甲殻兵は
-            // 光弾と完全に同じ色にできるが、散甲兵/極甲兵はそれぞれ
-            // Splitter(LightGreen)/Swarmling(LightYellow)と衝突するため、
-            // 同系統の別トーンに留めている。
-            EnemyKind::Shielded => Color::LightCyan,
-            EnemyKind::Splitter => Color::LightGreen,
-            EnemyKind::SprayShielded => Color::Green,
-            EnemyKind::AuroraShielded => Color::Yellow,
-            EnemyKind::Charger => Color::Blue,
-            EnemyKind::Caster => Color::Cyan,
-            // 名前付き色 (Light系含む) は他の敵種で使い切っているため
-            // Rgb直指定。既存のCyan(詠唱者)/Magenta系(精鬼・影の魔女)と
-            // 十分離れた紫がかったラベンダーにして、横揺れする本体だけでも
-            // 一目で「他と違う個体だ」と判別できるようにする。
-            EnemyKind::Wraith => Color::Rgb(178, 132, 255),
-            EnemyKind::ShadowWitch => Color::Magenta,
-            EnemyKind::Serpent => Color::Green,
-            EnemyKind::FullMoonBoss => Color::White,
-            // 「重量級」を表す褐色系。既存色と衝突しないRgb直指定。
-            EnemyKind::Brute => Color::Rgb(205, 133, 63),
+            EnemyKind::Wisp => Color::Rgb(116, 178, 255),
+            EnemyKind::Swarmling => Color::Rgb(150, 226, 214),
+            EnemyKind::Husk => Color::Rgb(164, 170, 196),
+            EnemyKind::Brute => Color::Rgb(128, 140, 178),
+            EnemyKind::Splitter => Color::Rgb(130, 220, 150),
+            EnemyKind::Charger => Color::Rgb(92, 132, 255),
+            EnemyKind::Sniper => Color::Rgb(236, 128, 176),
+            EnemyKind::Caster => Color::Rgb(96, 206, 226),
+            EnemyKind::Wraith => Color::Rgb(178, 142, 255),
+            EnemyKind::Shielded => WeaponKind::Bolt.color(),
+            EnemyKind::SprayShielded => WeaponKind::Spray.color(),
+            EnemyKind::AuroraShielded => WeaponKind::Aurora.color(),
+            EnemyKind::Elite => Color::Rgb(214, 128, 255),
+            EnemyKind::Boss => Color::Rgb(226, 92, 150),
+            EnemyKind::ShadowWitch => Color::Rgb(168, 106, 240),
+            EnemyKind::Serpent => Color::Rgb(88, 204, 170),
+            EnemyKind::FullMoonBoss => Color::Rgb(226, 230, 255),
         }
     }
 
@@ -544,13 +537,13 @@ impl WeaponKind {
 
     pub fn color(self) -> Color {
         match self {
-            WeaponKind::Bolt => Color::LightCyan,
-            WeaponKind::Spray => Color::LightGreen,
-            WeaponKind::Aurora => Color::LightYellow,
-            WeaponKind::Halo => Color::LightMagenta,
-            WeaponKind::Meteor => Color::Gray,
+            WeaponKind::Bolt => Color::Rgb(255, 190, 96),
+            WeaponKind::Spray => Color::Rgb(190, 240, 130),
+            WeaponKind::Aurora => Color::Rgb(140, 255, 200),
+            WeaponKind::Halo => Color::Rgb(240, 170, 220),
+            WeaponKind::Meteor => Color::Rgb(255, 232, 200),
             WeaponKind::Frost => Color::Rgb(150, 220, 255),
-            WeaponKind::Chain => Color::Rgb(255, 215, 0),
+            WeaponKind::Chain => Color::Rgb(200, 205, 255),
             WeaponKind::Wave => Color::Rgb(80, 200, 180),
         }
     }
@@ -906,7 +899,7 @@ pub const CHEST_BASE_CATCH_RADIUS: f64 = 8.0;
 /// 敵を討った位置に一瞬だけ残す爆破演出。位置と寿命だけを持つ軽量な
 /// 構造体で、`logic::apply_kills` が討伐のたびに積み、`logic::tick` が
 /// 毎tick寿命を減らして尽きたものを取り除く (`enemy_bullets`と同じ
-/// retain方式)。render.rsはこれを拡大するリングとして描く。
+/// retain方式)。scene.rsはこれを飛び散る破片として描く。
 #[derive(Clone, Debug)]
 pub struct KillEffect {
     pub x: f64,

@@ -93,6 +93,11 @@ clippy の `disallowed_methods` で禁止済み（`clippy.toml` 参照）。ア�
 別 `<div>` / `<canvas>` / `<iframe>` を grid 上に重ねると `<pre>` ヒット検出が
 壊れるので絶対に避けること。
 
+例外は grid の**背面**に敷く点描の面 (`src/dot_field.rs`) だけ。`<pre>` より
+後ろにあり `pointer-events: none` なので、`elementFromPoint` は `<pre>` を返す。
+毎フレーム広い範囲が動く盤面はこれを使う。セルは1つ書き換わるだけで
+ブラウザが画面全体を塗り直すため、セルで動かすと画面が広いほど重くなる。
+
 **3. 新しい widget primitive を追加する時のチェックリスト**
 
 - render と click target 登録を**同じメソッド呼び出し**に閉じ込める
@@ -249,6 +254,9 @@ clippy の `disallowed_methods` で禁止済み（`clippy.toml` 参照）。ア�
   中盤以降に画面が空く。1体あたりの脅威は小さく取り、鬼火は光弾1発で
   砕ける。Vampire Survivors的な「大量に薙ぎ払う」快感を最初の1分から
   出すため (`simulator::first_minute_is_busy_and_rewards_quickly`)
+- 戦場は点描の面 (`DotField`、`scene.rs`) に描く。暖かい色は灯・残り火・
+  宝箱、冷たい色は魔物、赤は避けるべき物だけに使い、魔物は種ごとに輪郭を
+  変える。光の外の魔物は影と目だけにして、照らす意味を見た目で伝える
 - 手応えは文字ではなく画面の変化で返す。撃破は敵の色の破片、被弾は
   戦場の揺れ、育ちはゲージと音程の上がる回収音で伝え、ログは宝箱・ボス・
   強化のような節目だけに使う。位置はtick (10/秒) の間を補間して毎フレーム

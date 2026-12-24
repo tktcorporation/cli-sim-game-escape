@@ -15,6 +15,7 @@ pub mod actions;
 pub mod effects;
 pub mod logic;
 pub mod render;
+mod scene;
 pub mod save;
 pub mod state;
 
@@ -53,10 +54,7 @@ pub struct EverlightGame {
 struct PrevSnapshot {
     phase: Phase,
     wave: u32,
-    breach_count: u32,
     light_hit_count: u32,
-    chest_caught_count: u32,
-    boss_spawn_count: u32,
     dawn_count: u32,
 }
 
@@ -65,10 +63,7 @@ impl PrevSnapshot {
         Self {
             phase: state.phase,
             wave: state.wave,
-            breach_count: state.breach_count,
             light_hit_count: state.light_hit_count,
-            chest_caught_count: state.chest_caught_count,
-            boss_spawn_count: state.boss_spawn_count,
             dawn_count: state.dawn_count,
         }
     }
@@ -402,15 +397,6 @@ impl EverlightGame {
         if self.state.light_hit_count != prev.light_hit_count {
             effects.push_light_hit(header);
         }
-        if self.state.breach_count != prev.breach_count {
-            effects.push_breach(area);
-        }
-        if self.state.chest_caught_count != prev.chest_caught_count {
-            effects.push_chest_caught(area);
-        }
-        if self.state.boss_spawn_count != prev.boss_spawn_count {
-            effects.push_boss_appear(area);
-        }
         if self.state.dawn_count != prev.dawn_count {
             effects.push_dawn(area);
         }
@@ -483,7 +469,7 @@ impl Game for EverlightGame {
         // は保存されるのに記録だけ静かに消える非対称を防ぐため、離脱時も
         // 撤退と同じ扱いで確定させてから保存する (Camp中なら no-op)。
         logic::retreat_to_camp(&mut self.state);
-        render::clear_steer_rect();
+        render::leave_battlefield();
         self.flush_save();
     }
 
