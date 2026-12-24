@@ -62,6 +62,13 @@ impl DotField {
             .then(|| y as usize * self.width + x as usize)
     }
 
+    /// 1点を塗り替える。後ろにあった光は残らない。
+    pub fn set(&mut self, x: i32, y: i32, color: Rgb) {
+        if let Some(i) = self.index(x, y) {
+            self.dots[i] = color;
+        }
+    }
+
     /// 光を足す。重なるほど明るくなる。
     pub fn add(&mut self, x: i32, y: i32, color: Rgb, strength: f32) {
         if let Some(i) = self.index(x, y) {

@@ -15,6 +15,7 @@ pub mod dot_field;
 pub mod effects;
 pub mod games;
 pub mod input;
+pub mod pointer;
 pub mod sound;
 pub mod theme;
 pub mod time;

@@ -5,6 +5,7 @@ pub mod cookie;
 pub mod everlight;
 pub mod metropolis;
 pub mod pachinko;
+pub mod proto;
 pub mod starringe;
 
 use std::cell::{Cell, RefCell};
@@ -58,6 +59,8 @@ pub enum GameChoice {
     StarRing,
     /// 玉響 — 釘を読んで台を選び、玉の行方に祈るパチンコ
     Pachinko,
+    /// 試作 — 触って比べるための3本 (掘る / 砂 / 花火)
+    Proto,
 }
 
 /// Top-level application state.
@@ -94,5 +97,6 @@ pub fn create_game(choice: &GameChoice) -> Box<dyn Game> {
         GameChoice::Everlight => Box::new(everlight::EverlightGame::new()),
         GameChoice::StarRing => Box::new(starringe::StarRingGame::new()),
         GameChoice::Pachinko => Box::new(pachinko::PachinkoGame::new()),
+        GameChoice::Proto => Box::new(proto::ProtoGame::new()),
     }
 }

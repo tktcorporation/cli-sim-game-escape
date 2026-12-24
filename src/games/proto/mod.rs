@@ -1,0 +1,206 @@
+//! 試作 — 触って比べるための3本 (掘る / 砂 / 花火)。
+//!
+//! どれを育てるか決めるための最小の形で、選ばれたものだけを独立したゲームに
+//! 切り出す。セーブは `store` の専用キーだけを使い、収録中のゲームには触れない。
+//!
+//! 3本とも指を滑らせて遊ぶので、位置は `crate::pointer` から毎フレーム読む。
+//! 10 ticks/sec のままでは指への追従が遅れるため、同じ時計を `STEPS_PER_TICK`
+//! に刻んだ固定ステップで進める。刻みは一定なので、シミュレーターも同じ結果になる。
+
+pub mod dig;
+pub mod hanabi;
+pub mod sand;
+mod store;
+pub mod ui;
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use ratzilla::ratatui::layout::Rect;
+use ratzilla::ratatui::Frame;
+
+use crate::games::{Game, GameChoice};
+use crate::input::{ClickScope, ClickState, InputEvent};
+use crate::pointer::{self, Pointer};
+use crate::{dot_field, sound, BACK_TO_MENU};
+
+/// 1 tick (100ms) をいくつに刻むか。60ステップ/秒になる。
+pub const STEPS_PER_TICK: u32 = 6;
+/// 1フレームで追いつく上限。止まっていたタブに戻った時、一気に進めない。
+const MAX_STEPS_PER_FRAME: u64 = 30;
+
+const PICK_DIG: u16 = 1;
+const PICK_SAND: u16 = 2;
+const PICK_HANABI: u16 = 3;
+/// これ以降の操作IDは各試作のもの。
+pub const ACTION_BASE: u16 = 100;
+
+/// 1ステップぶんの入力。位置は操作を受け付ける面の中の割合 (0..1)。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Touch {
+    pub x: f32,
+    pub y: f32,
+    pub down: bool,
+    pub pressed: bool,
+    pub released: bool,
+}
+
+/// 試作1本。`step` は 1/60 秒ぶん進める。
+trait Proto {
+    fn step(&mut self, touch: Touch);
+    fn act(&mut self, action_id: u16);
+    fn key(&mut self, key: char);
+    fn save(&self);
+    /// 描いて、ポインタを受け付ける範囲を返す。
+    fn render(&self, f: &mut Frame, area: Rect, cs: &mut ClickState) -> Option<Rect>;
+}
+
+#[derive(Default)]
+pub struct ProtoGame {
+    active: Option<Box<dyn Proto>>,
+    ticks: u64,
+    steps_done: u64,
+    seen: Pointer,
+}
+
+impl ProtoGame {
+    pub fn new() -> Self {
+        Self { seen: pointer::poll(), ..Self::default() }
+    }
+
+    fn open(&mut self, pick: u16) -> bool {
+        let seed = crate::time::now_ms().unwrap_or(1.0).to_bits() as u32 | 1;
+        self.active = Some(match pick {
+            PICK_DIG => Box::new(dig::Dig::open(seed)),
+            PICK_SAND => Box::new(sand::Sand::open(seed)),
+            PICK_HANABI => Box::new(hanabi::Hanabi::open(seed)),
+            _ => return false,
+        });
+        sound::play(sound::SELECT);
+        true
+    }
+
+    fn close(&mut self) {
+        if let Some(game) = self.active.take() {
+            game.save();
+        }
+        pointer::capture(None);
+        dot_field::hide();
+    }
+
+    /// 時計が進んだぶんだけ固定ステップを回す。押した/離したは最初の1歩だけに渡す。
+    fn catch_up(&mut self, alpha: f64) {
+        let target = self.ticks * STEPS_PER_TICK as u64 + (alpha * STEPS_PER_TICK as f64) as u64;
+        let now = pointer::poll();
+        let Some(game) = &mut self.active else {
+            (self.steps_done, self.seen) = (target, now);
+            return;
+        };
+        let steps = target.saturating_sub(self.steps_done).min(MAX_STEPS_PER_FRAME);
+        self.steps_done = target.max(self.steps_done);
+        if steps == 0 {
+            return;
+        }
+        let mut touch = Touch {
+            x: now.x,
+            y: now.y,
+            down: now.down,
+            pressed: now.presses != self.seen.presses,
+            released: now.releases != self.seen.releases,
+        };
+        self.seen = now;
+        for _ in 0..steps {
+            game.step(touch);
+            (touch.pressed, touch.released) = (false, false);
+        }
+    }
+}
+
+impl Game for ProtoGame {
+    fn choice(&self) -> GameChoice {
+        GameChoice::Proto
+    }
+
+    fn handle_input(&mut self, event: &InputEvent) -> bool {
+        if self.active.is_none() {
+            return match event {
+                InputEvent::Click(ClickScope::Game(GameChoice::Proto), id) => self.open(*id),
+                InputEvent::Key(c @ '1'..='3') => self.open(*c as u16 - '0' as u16),
+                _ => false,
+            };
+        }
+        match event {
+            // 「戻る」は試作の一覧へ。続けて別の試作を触れるようにする。
+            InputEvent::Key('q') | InputEvent::Click(_, BACK_TO_MENU) => self.close(),
+            InputEvent::Key(c) => self.active.as_mut().unwrap().key(*c),
+            InputEvent::Click(ClickScope::Game(GameChoice::Proto), id) => self.active.as_mut().unwrap().act(*id),
+            _ => return false,
+        }
+        true
+    }
+
+    fn tick(&mut self, delta_ticks: u32) {
+        self.ticks += delta_ticks as u64;
+    }
+
+    fn set_frame_alpha(&mut self, alpha: f64) {
+        self.catch_up(alpha);
+    }
+
+    fn on_leave(&mut self) {
+        self.close();
+    }
+
+    fn render(&self, f: &mut Frame, area: Rect, click_state: &Rc<RefCell<ClickState>>) {
+        let cs = &mut click_state.borrow_mut();
+        match &self.active {
+            Some(game) if area.width >= 24 && area.height >= 16 => {
+                let field = game.render(f, area, cs);
+                pointer::capture(field);
+            }
+            Some(_) => {
+                pointer::capture(None);
+                dot_field::hide();
+            }
+            None => ui::render_picker(f, area, cs, [PICK_DIG, PICK_SAND, PICK_HANABI]),
+        }
+    }
+}
+
+/// 試作のセーブだけを消す。
+#[cfg(target_arch = "wasm32")]
+pub fn delete_saves() {
+    for key in [dig::SAVE_KEY, sand::SAVE_KEY, hanabi::SAVE_KEY] {
+        store::remove(key);
+    }
+}
+
+/// xorshift32。シミュレーターで同じ展開を再現できるよう、種はゲームが持つ。
+#[derive(Clone, Debug)]
+pub struct Rng(u32);
+
+impl Rng {
+    pub fn new(seed: u32) -> Self {
+        Self(if seed == 0 { 0x9E37_79B9 } else { seed })
+    }
+
+    pub fn roll(&mut self) -> u32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 17;
+        self.0 ^= self.0 << 5;
+        self.0
+    }
+
+    /// 0.0 以上 1.0 未満。
+    pub fn unit(&mut self) -> f32 {
+        (self.roll() >> 8) as f32 / (1 << 24) as f32
+    }
+
+    pub fn range(&mut self, lo: f32, hi: f32) -> f32 {
+        lo + (hi - lo) * self.unit()
+    }
+
+    pub fn below(&mut self, n: usize) -> usize {
+        (self.unit() * n as f32) as usize % n.max(1)
+    }
+}

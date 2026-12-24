@@ -595,6 +595,20 @@
           tone(c, 'sine', EMBER_SCALE[emberStep], 0.09, 0.06);
         },
 
+        // 土を削る。掘っている間は1秒に8回ほど鳴るので、ごく小さく。
+        drill: function(c) { noiseBurst(c, 0.07, 0.025, 420 + Math.random() * 160); },
+        // 砂の塊が落ちて崩れる。
+        sand: function(c) {
+          noiseBurst(c, 0.16, 0.06, 900);
+          sweep(c, 'sine', 150, 70, 0.10, 0.10);
+        },
+        // 花火が開く。低い破裂のあとに、細かいパチパチを散らす。
+        bloom: function(c) {
+          sweep(c, 'sine', 120 + Math.random() * 50, 45, 0.28, 0.16);
+          noiseBurst(c, 0.22, 0.07, 700);
+          noiseBurst(c, 0.45, 0.02, 4200);
+        },
+
         // ── abyss ──
         // 自分が被弾。低音 + 短ノイズ。
         hit_hero:  function(c) {
@@ -821,6 +835,76 @@
         for (var i = 0; i < list.length; i++) if (list[i].identifier === id) return list[i];
         return null;
       }
+
+      // 指とマウスを1本のポインタにまとめ、ゲームが毎フレーム読めるようにする
+      // (src/pointer.rs)。`window.dotPointerRect` の中で始まった動きだけを追い、
+      // その間はスワイプにもタップにもしない。範囲の外へ出ても端で止めて追う。
+      var pointer = { x: 0.5, y: 0.5, down: false, presses: 0, releases: 0 };
+      var pointerTouchId = null, pointerMouse = false;
+      window.__readDotPointer = function() {
+        return [pointer.x, pointer.y, pointer.down ? 1 : 0, pointer.presses, pointer.releases];
+      };
+      function movePointer(clientX, clientY) {
+        var px = rectInPixels(window.dotPointerRect);
+        if (!px) return;
+        pointer.x = Math.min(Math.max((clientX - px.left) / (px.right - px.left), 0), 1);
+        pointer.y = Math.min(Math.max((clientY - px.top) / (px.bottom - px.top), 0), 1);
+      }
+      function pressPointer(clientX, clientY) {
+        movePointer(clientX, clientY);
+        pointer.down = true;
+        pointer.presses++;
+      }
+      function releasePointer() {
+        if (!pointer.down) return;
+        pointer.down = false;
+        pointer.releases++;
+      }
+      document.addEventListener('touchstart', function(e) {
+        if (pointerTouchId !== null && findTouch(e.touches, pointerTouchId)) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          return;
+        }
+        pointerTouchId = null;
+        var t = e.changedTouches[0];
+        if (!isPointInRect(window.dotPointerRect, t.clientX, t.clientY)) return;
+        pointerTouchId = t.identifier;
+        pressPointer(t.clientX, t.clientY);
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }, { passive: false });
+      document.addEventListener('touchmove', function(e) {
+        if (pointerTouchId === null) return;
+        var t = findTouch(e.touches, pointerTouchId);
+        if (t) movePointer(t.clientX, t.clientY);
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }, { passive: false });
+      ['touchend', 'touchcancel'].forEach(function(name) {
+        document.addEventListener(name, function(e) {
+          if (pointerTouchId === null || findTouch(e.touches, pointerTouchId)) return;
+          pointerTouchId = null;
+          releasePointer();
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        }, { passive: false });
+      });
+      document.addEventListener('mousedown', function(e) {
+        if (!e.isTrusted || e.button !== 0) return;
+        pointerMouse = isPointInRect(window.dotPointerRect, e.clientX, e.clientY);
+        if (pointerMouse) pressPointer(e.clientX, e.clientY);
+      });
+      document.addEventListener('mousemove', function(e) {
+        // 押していない間も位置だけは追い、落とす場所の下見に使う。
+        if (pointerMouse || (!pointer.down && isPointInRect(window.dotPointerRect, e.clientX, e.clientY))) {
+          movePointer(e.clientX, e.clientY);
+        }
+      });
+      document.addEventListener('mouseup', function() {
+        if (pointerMouse) releasePointer();
+        pointerMouse = false;
+      });
 
       document.addEventListener('touchstart', function(e) {
         // なぞっている最中に手のひらや別の指が触れても、操作を途切れさせない。

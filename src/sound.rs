@@ -19,7 +19,7 @@
 //! - 購入系: `purchase`, `enhance`
 //! - 進化系: `level_up`
 //! - 汎用フィードバック (複数ゲームで使う想定): `damage`, `victory`, `defeat`
-//! - 群れを薙ぐゲーム向け (1秒に何度も鳴る前提の軽い音): `kill`, `ember`
+//! - 群れを薙ぐゲーム向け (1秒に何度も鳴る前提の軽い音): `kill`, `ember`, `drill`, `sand`, `bloom`
 //! - abyss: `gacha`, `hit_hero`, `boss_appear`, `floor_clear`, `critical`
 
 #[cfg(target_arch = "wasm32")]
@@ -70,6 +70,12 @@ pub const DEFEAT: &str = "defeat";
 // 上がっていき、まとめて拾うほど気持ちよくなる。
 pub const KILL: &str = "kill";
 pub const EMBER: &str = "ember";
+/// 土を削る音。掘っている間、鳴らし続ける。
+pub const DRILL: &str = "drill";
+/// 砂の塊が落ちて崩れる音。
+pub const SAND: &str = "sand";
+/// 花火が開く音。連鎖の速さで重なる。
+pub const BLOOM: &str = "bloom";
 
 pub const GACHA: &str = "gacha";
 pub const HIT_HERO: &str = "hit_hero";
