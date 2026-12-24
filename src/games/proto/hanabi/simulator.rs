@@ -60,22 +60,23 @@ fn play(seed: u32, skill: Skill, max_nights: u32) -> State {
 #[ignore = "人が読むための進行の書き出し"]
 fn report() {
     for skill in [Skill::Random, Skill::Eye, Skill::Perfect] {
-        let mut nights: Vec<u32> = (1..=24).map(|seed| play(seed * 7 + 1, skill, 14).night).collect();
+        let mut nights: Vec<u32> = (1..=24).map(|seed| play(seed * 7 + 1, skill, 30).night).collect();
         nights.sort_unstable();
         eprintln!("{skill:?}: 中央値 第{}夜  {nights:?}", nights[12]);
     }
-    for seed in 1..=6 {
+    for seed in 1..=9 {
         let s = State::new(seed * 13, 0);
+        let eye = (0..s.shells.len()).max_by(|&a, &b| eyeball(&s, a).total_cmp(&eyeball(&s, b))).unwrap();
         let mut all: Vec<u32> = (0..s.shells.len()).map(|i| foresee(&s, i)).collect();
         all.sort_unstable();
-        eprintln!("第1夜 玉{} 目標{} 玉ごとの連鎖 {all:?}", s.shells.len(), s.goal);
+        eprintln!("第1夜 玉{} 目標{} 目で選ぶと{} 玉ごとの連鎖 {all:?}", s.shells.len(), s.goal, foresee(&s, eye));
     }
 }
 
 #[test]
 fn choosing_the_shell_carries_you_further_than_luck() {
     let median = |skill| {
-        let mut n: Vec<u32> = (1..=11).map(|seed| play(seed * 7 + 1, skill, 14).night).collect();
+        let mut n: Vec<u32> = (1..=11).map(|seed| play(seed * 7 + 1, skill, 30).night).collect();
         n.sort_unstable();
         n[5]
     };
@@ -84,9 +85,10 @@ fn choosing_the_shell_carries_you_further_than_luck() {
 }
 
 #[test]
-fn every_run_ends() {
+fn every_run_ends_and_the_last_night_is_reachable() {
+    assert!((1..=8).any(|seed| play(seed, Skill::Perfect, 30).finished()), "最後の夜に届かない");
     for seed in 1..=8 {
-        let s = play(seed, Skill::Random, 200);
+        let s = play(seed, Skill::Random, 30);
         assert!(matches!(s.phase, Phase::Over(_)), "seed {seed}: 第{}夜まで終わらない", s.night);
     }
 }

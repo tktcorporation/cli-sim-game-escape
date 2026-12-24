@@ -12,7 +12,7 @@ use crate::games::proto::ui::{self, ALERT, FAINT, GOLD, QUIET, TEXT};
 use crate::input::ClickState;
 
 use super::logic::{
-    hachi_angles, senrin_children, Bloom, Flame, Kind, Offer, Phase, State, View, BLOOM_STEPS, HACHI_REACH, SENRIN_CHILD, SENRIN_DELAY,
+    hachi_angles, senrin_children, Bloom, Flame, Kind, Offer, Phase, State, View, BLOOM_STEPS, HACHI_REACH, SENRIN_CHILD, SENRIN_DELAY, LAST_NIGHT,
     SKY_H, SKY_W, YANAGI_FALL,
 };
 use super::{CHOOSE, RESTART};
@@ -71,7 +71,7 @@ pub fn render(s: &State, f: &mut Frame, area: Rect, cs: &mut ClickState) -> Opti
 fn header(s: &State, f: &mut Frame, area: Rect) {
     let best = if s.best == 0 { ui::span("", QUIET) } else if s.record { ui::bold(format!("最高 第{}夜 ", s.best), GOLD) } else { ui::span(format!("最高 第{}夜 ", s.best), QUIET) };
     ui::text(f, ui::row(area, 0), Line::from(best), Alignment::Right);
-    let mut left = vec![ui::bold(format!(" 第{}夜  ", s.night), TEXT)];
+    let mut left = vec![ui::bold(format!(" 第{}夜", s.night), TEXT), ui::span(format!("/{LAST_NIGHT}  "), FAINT)];
     for i in 0..3 {
         left.push(ui::span(if i < s.lives { "♥" } else { "·" }, if i < s.lives { ALERT } else { FAINT }));
     }
@@ -114,7 +114,7 @@ fn draft(offers: &[Offer; 3], s: &State, f: &mut Frame, area: Rect, cs: &mut Cli
 
 fn over(s: &State, f: &mut Frame, area: Rect, cs: &mut ClickState, age: u32) {
     let y = area.height / 3;
-    let title = if s.record { ui::bold("自己ベスト", GOLD) } else { ui::bold("空が静まった", ALERT) };
+    let title = if s.finished() { ui::bold("満開", GOLD) } else if s.record { ui::bold("自己ベスト", GOLD) } else { ui::bold("空が静まった", ALERT) };
     ui::text(f, ui::row(area, y), Line::from(title), Alignment::Center);
     ui::text(f, ui::row(area, y + 1), Line::from(ui::bold(format!("第{}夜", s.night), TEXT)), Alignment::Center);
     if age > 40 && y + 7 < area.height {

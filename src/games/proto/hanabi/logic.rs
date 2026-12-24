@@ -20,6 +20,9 @@ const FUSE_STEPS: u32 = 7;
 pub const BLOOM_STEPS: u32 = 84;
 const RESULT_STEPS: u32 = 90;
 const LIVES: u32 = 3;
+/// この夜を咲かせきったら終わり。仕込みが溜まると何をつけても全部咲くようになり、
+/// 選ぶ意味が消えるので、その手前で締める。
+pub const LAST_NIGHT: u32 = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -229,10 +232,15 @@ impl State {
 
     pub fn restart(&mut self) {
         (self.night, self.lives, self.record) = (1, LIVES, false);
-        self.counts = [11, 4, 4, 0, 0];
+        self.counts = [14, 5, 5, 0, 0];
         self.grown = [0; 5];
         self.sparks_max = 1;
         self.open_night();
+    }
+
+    /// 最後の夜を咲かせきって終わったか。
+    pub fn finished(&self) -> bool {
+        matches!(self.phase, Phase::Over(_)) && self.lives > 0
     }
 
     pub fn shell_count(&self) -> u32 {
@@ -241,7 +249,7 @@ impl State {
 
     /// 夜が進むほど、空の玉のうち咲かせるべき割合が上がる。
     fn goal_for(&self) -> u32 {
-        let share = 0.24 + 0.72 * (1.0 - 0.90_f32.powi(self.night as i32 - 1));
+        let share = 0.30 + 0.055 * (self.night - 1) as f32;
         ((self.shell_count() as f32 * share).round() as u32).clamp(3, self.shell_count())
     }
 
@@ -378,6 +386,7 @@ impl State {
         match &mut self.phase {
             Phase::Burning => self.burn(),
             Phase::Result { left, .. } if *left > 0 => *left -= 1,
+            Phase::Result { won: true, .. } if self.night == LAST_NIGHT => self.phase = Phase::Over(0),
             Phase::Result { won: true, .. } => {
                 self.phase = Phase::Draft(self.draw_offers());
             }
