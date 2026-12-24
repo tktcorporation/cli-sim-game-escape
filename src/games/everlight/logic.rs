@@ -906,7 +906,9 @@ fn drop_embers(state: &mut EverlightState, kill: &KillInfo, ember: u32) {
         let spread = if count == 1 { 0.0 } else { i as f64 / (count - 1) as f64 - 0.5 };
         state.ember_drops.push(EmberDrop {
             x: kill.x,
-            y: kill.y,
+            // 灯より下で倒した敵の残り火は、灯の高さまで跳ね上げる。落ちる
+            // 向きにしか動かないので、下に置いたままだと決して拾えない。
+            y: kill.y.min(EMBER_REST_Y),
             prev: (kill.x, kill.y),
             vx: spread * 2.4,
             ember: share,
@@ -2757,6 +2759,19 @@ mod tests {
         }
         assert!(state.ember_drops.is_empty());
         assert_eq!(state.growth, 0);
+    }
+
+    #[test]
+    fn embers_dropped_below_the_lantern_can_still_be_caught() {
+        let mut state = EverlightState::new();
+        start_vigil(&mut state);
+        let kill = KillInfo { id: 1, kind: EnemyKind::Brute, x: state.lantern.x, y: BREACH_Y - 1.0 };
+        drop_embers(&mut state, &kill, 2);
+        for _ in 0..5 {
+            move_ember_drops(&mut state);
+        }
+        assert!(state.ember_drops.is_empty());
+        assert_eq!(state.growth, EnemyKind::Brute.growth_reward());
     }
 
     #[test]
