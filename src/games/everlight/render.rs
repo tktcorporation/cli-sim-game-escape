@@ -1,8 +1,7 @@
 //! 常夜灯 — 描画 (読み取り専用)。
 //!
 //! 戦場は `ratatui::widgets::canvas::Canvas` + `Marker::Braille` の疑似
-//! ピクセルで連続座標のまま描く (`rpg` のレーダー・`loopmarch` の推移
-//! グラフと同じ手法)。タップ移動は同じ領域に `ClickableGrid` を重ねて
+//! ピクセルで連続座標のまま描く。タップ移動は同じ領域に `ClickableGrid` を重ねて
 //! 実現する — 別DOM要素を生やさず、同じ `<pre>` 上に描画とヒット判定を
 //! 両立させる規約 (ARCHITECTURE.md) に従う。
 

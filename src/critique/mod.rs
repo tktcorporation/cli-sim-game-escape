@@ -132,34 +132,6 @@ mod tests {
     }
 
     #[test]
-    fn loopmarch_camp_shows_the_expedition_cta() {
-        let mut subject = subjects::loopmarch();
-        let report = run_session(subject.as_mut(), &SessionConfig::opening_only());
-        let goal = report
-            .opening
-            .iter()
-            .find(|s| s.kind == MetricKind::GoalVisibility)
-            .expect("GoalVisibility が無い");
-        assert!(
-            goal.value >= 0.99,
-            "周回討伐の拠点で出発 CTA が見えていない: {} ({})",
-            goal.value,
-            goal.note
-        );
-        let afford = report
-            .opening
-            .iter()
-            .find(|s| s.kind == MetricKind::AffordanceCoverage)
-            .expect("AffordanceCoverage が無い");
-        assert!(
-            afford.value >= 0.99,
-            "周回討伐の出発ボタンが辿れない: {} ({})",
-            afford.value,
-            afford.note
-        );
-    }
-
-    #[test]
     fn cookie_opening_density_is_not_a_sparse_cavern() {
         // 投資ヒントとレイアウト契約で開口の空洞を埋めた設計なので、
         // density が帯の下限 (0.25 occupancy → 1.0) 付近まで落ちるのは退行。
@@ -179,51 +151,21 @@ mod tests {
     }
 
     #[test]
-    fn factory_opening_shows_miner_build_goal() {
-        let mut subject = subjects::factory();
-        let report = run_session(subject.as_mut(), &SessionConfig::opening_only());
-        let goal = report
-            .opening
+    fn everlight_session_feedback_stays_responsive() {
+        // レーン移動にログ/進捗を足した設計の退行検知。
+        let mut subject = subjects::everlight();
+        let report = run_session(subject.as_mut(), &SessionConfig::ci_default());
+        let feedback = report
+            .session
             .iter()
-            .find(|s| s.kind == MetricKind::GoalVisibility)
-            .expect("GoalVisibility が無い");
+            .find(|s| s.kind == MetricKind::FeedbackResponsiveness)
+            .expect("FeedbackResponsiveness が無い");
         assert!(
-            goal.value >= 0.99,
-            "Factory 開口で次の設置目標が見えていない: {} ({})",
-            goal.value,
-            goal.note
+            feedback.value >= 0.9,
+            "常夜灯の操作フィードバックが薄い: {} ({})",
+            feedback.value,
+            feedback.note
         );
-        let afford = report
-            .opening
-            .iter()
-            .find(|s| s.kind == MetricKind::AffordanceCoverage)
-            .expect("AffordanceCoverage が無い");
-        assert!(
-            afford.value >= 0.99,
-            "Factory 開口で Miner 選択が辿れない: {} ({})",
-            afford.value,
-            afford.note
-        );
-    }
-
-    #[test]
-    fn everlight_and_loopmarch_session_feedback_stays_responsive() {
-        // レーン移動・手札選択にログ/進捗を足した設計の退行検知。
-        for mut subject in [subjects::everlight(), subjects::loopmarch()] {
-            let name = subject.name();
-            let report = run_session(subject.as_mut(), &SessionConfig::ci_default());
-            let feedback = report
-                .session
-                .iter()
-                .find(|s| s.kind == MetricKind::FeedbackResponsiveness)
-                .expect("FeedbackResponsiveness が無い");
-            assert!(
-                feedback.value >= 0.9,
-                "{name} の操作フィードバックが薄い: {} ({})",
-                feedback.value,
-                feedback.note
-            );
-        }
     }
 
     /// 画面全文 + スコア内訳。人間が「なんで低い？」を追う出口。

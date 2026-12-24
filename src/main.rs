@@ -28,25 +28,17 @@ use ratzilla::{DomBackend, WebRenderer};
 
 // ── Menu action IDs ─────────────────────────────────────────────
 pub const MENU_SELECT_COOKIE: u16 = 1;
-pub const MENU_SELECT_FACTORY: u16 = 2;
-pub const MENU_SELECT_RPG: u16 = 3;
-pub const MENU_SELECT_ABYSS: u16 = 4;
-pub const MENU_SELECT_GODFIELD: u16 = 5;
-pub const MENU_SELECT_METROPOLIS: u16 = 6;
+pub const MENU_SELECT_ABYSS: u16 = 2;
+pub const MENU_SELECT_METROPOLIS: u16 = 3;
+pub const MENU_SELECT_EVERLIGHT: u16 = 4;
+pub const MENU_SELECT_STARRINGE: u16 = 5;
+pub const MENU_SELECT_PACHINKO: u16 = 6;
 pub const MENU_SELECT_SETTINGS: u16 = 7;
 pub const MENU_SCROLL_UP: u16 = 8;
 pub const MENU_SCROLL_DOWN: u16 = 9;
-// 1-9 は Menu scope で使い切っているため、Settings scope (10-15) の
-// 次番から採る。scope が異なる衝突は無害 (ClickScope で分離される) だが、
-// 追加者が採番に迷わないよう連続させている。
-pub const MENU_SELECT_LOOPMARCH: u16 = 16;
-pub const MENU_SELECT_EVERLIGHT: u16 = 19;
-pub const MENU_SELECT_STARRINGE: u16 = 21;
-pub const MENU_SELECT_PACHINKO: u16 = 23;
-pub const MENU_SELECT_EXPEDITION: u16 = 25;
 
-/// Last valid index of the main menu cards (11 games + settings → 0..=11).
-const MENU_LAST_INDEX: u8 = 11;
+/// Last valid index of the main menu cards (6 games + settings → 0..=6).
+const MENU_LAST_INDEX: u8 = 6;
 
 /// Cursor → menu action, used for the A button on the main menu.
 enum MenuPick {
@@ -57,33 +49,48 @@ enum MenuPick {
 fn menu_pick_for(idx: u8) -> MenuPick {
     match idx {
         0 => MenuPick::Game(GameChoice::Cookie),
-        1 => MenuPick::Game(GameChoice::Factory),
-        2 => MenuPick::Game(GameChoice::Rpg),
-        3 => MenuPick::Game(GameChoice::Abyss),
-        4 => MenuPick::Game(GameChoice::Godfield),
-        5 => MenuPick::Game(GameChoice::Metropolis),
-        6 => MenuPick::Game(GameChoice::LoopMarch),
-        7 => MenuPick::Game(GameChoice::Everlight),
-        8 => MenuPick::Game(GameChoice::StarRing),
-        9 => MenuPick::Game(GameChoice::Pachinko),
-        10 => MenuPick::Game(GameChoice::Expedition),
+        1 => MenuPick::Game(GameChoice::Abyss),
+        2 => MenuPick::Game(GameChoice::Metropolis),
+        3 => MenuPick::Game(GameChoice::Everlight),
+        4 => MenuPick::Game(GameChoice::StarRing),
+        5 => MenuPick::Game(GameChoice::Pachinko),
         _ => MenuPick::Settings,
     }
 }
+
+type MenuEntry = (char, &'static str, &'static str, u16, char, Color);
+
+/// Menu items — driven by a single source of truth (MENU_ENTRIES) so
+/// adding a new game is one entry edit. Each card occupies 3 visual
+/// rows: blank / title / description; sharing the action ID across
+/// title + desc lets the player tap either row.
+/// accent はゲームの「顔」となる固有色。タイトル文字に常時乗せることで、
+/// 一覧をスクロールした時にどのゲームか色で識別できる。ゲーム内 UI とも
+/// 共有できるよう `theme::accent` を単一ソースにしている
+/// (「設定」は GameChoice を持たないメニュー項目なので固定色のまま)。
+/// 先頭の digit は数字キーによるショートカット (dispatch_event 参照) を
+/// 常時可視化する — 存在を知らないと使われない機能だったため。
+const MENU_ENTRIES: &[MenuEntry] = &[
+    ('1', "Cookie Factory", "クッキーをクリックして増やす放置ゲーム", MENU_SELECT_COOKIE, '▶', theme::accent(&GameChoice::Cookie)),
+    ('2', "深淵潜行 (Abyss Idle)", "自動戦闘で深層を目指す放置型ローグダンジョン", MENU_SELECT_ABYSS, '▶', theme::accent(&GameChoice::Abyss)),
+    ('3', "Idle Metropolis", "AIが街を建てるのを眺める放置シティビルダー", MENU_SELECT_METROPOLIS, '▶', theme::accent(&GameChoice::Metropolis)),
+    ('4', "常夜灯", "降り注ぐ魔物から灯を守る縦画面バレットヘヴン", MENU_SELECT_EVERLIGHT, '▶', theme::accent(&GameChoice::Everlight)),
+    ('5', "星環", "上空から降る鉱石を公転武装で刈り取る放置採掘", MENU_SELECT_STARRINGE, '▶', theme::accent(&GameChoice::StarRing)),
+    ('6', "玉響", "釘を読んで台を選び玉の行方に祈るパチンコホール", MENU_SELECT_PACHINKO, '▶', theme::accent(&GameChoice::Pachinko)),
+    ('-', "設定", "セーブデータの管理", MENU_SELECT_SETTINGS, '⚙', Color::Gray),
+];
 
 // ── Settings action IDs ─────────────────────────────────────────
 const SETTINGS_RESET_COOKIE: u16 = 10;
 const SETTINGS_RESET_ABYSS: u16 = 11;
 const SETTINGS_RESET_METROPOLIS: u16 = 12;
-const SETTINGS_CONFIRM_YES: u16 = 13;
-const SETTINGS_CONFIRM_NO: u16 = 14;
-const SETTINGS_RESET_LOOPMARCH: u16 = 15;
-const SETTINGS_SCROLL_UP: u16 = 17;
-const SETTINGS_SCROLL_DOWN: u16 = 18;
-const SETTINGS_RESET_EVERLIGHT: u16 = 20;
-const SETTINGS_RESET_STARRINGE: u16 = 22;
-const SETTINGS_RESET_PACHINKO: u16 = 24;
-const SETTINGS_RESET_EXPEDITION: u16 = 26;
+const SETTINGS_RESET_EVERLIGHT: u16 = 13;
+const SETTINGS_RESET_STARRINGE: u16 = 14;
+const SETTINGS_RESET_PACHINKO: u16 = 15;
+const SETTINGS_CONFIRM_YES: u16 = 16;
+const SETTINGS_CONFIRM_NO: u16 = 17;
+const SETTINGS_SCROLL_UP: u16 = 18;
+const SETTINGS_SCROLL_DOWN: u16 = 19;
 /// 1クリック/1行キー入力あたりのスクロール量。
 const SETTINGS_SCROLL_STEP: i32 = 3;
 
@@ -271,38 +278,22 @@ fn dispatch_event(event: &InputEvent, app_state: &Rc<RefCell<AppState>>) {
                 InputEvent::Key('1') | InputEvent::Click(_, MENU_SELECT_COOKIE) => {
                     Some(MenuPick::Game(GameChoice::Cookie))
                 }
-                InputEvent::Key('2') | InputEvent::Click(_, MENU_SELECT_FACTORY) => {
-                    Some(MenuPick::Game(GameChoice::Factory))
-                }
-                InputEvent::Key('3') | InputEvent::Click(_, MENU_SELECT_RPG) => {
-                    Some(MenuPick::Game(GameChoice::Rpg))
-                }
-                InputEvent::Key('4') | InputEvent::Click(_, MENU_SELECT_ABYSS) => {
+                InputEvent::Key('2') | InputEvent::Click(_, MENU_SELECT_ABYSS) => {
                     Some(MenuPick::Game(GameChoice::Abyss))
                 }
-                InputEvent::Key('5') | InputEvent::Click(_, MENU_SELECT_GODFIELD) => {
-                    Some(MenuPick::Game(GameChoice::Godfield))
-                }
-                InputEvent::Key('6') | InputEvent::Click(_, MENU_SELECT_METROPOLIS) => {
+                InputEvent::Key('3') | InputEvent::Click(_, MENU_SELECT_METROPOLIS) => {
                     Some(MenuPick::Game(GameChoice::Metropolis))
                 }
-                InputEvent::Key('7') | InputEvent::Click(_, MENU_SELECT_LOOPMARCH) => {
-                    Some(MenuPick::Game(GameChoice::LoopMarch))
-                }
-                InputEvent::Key('8') | InputEvent::Click(_, MENU_SELECT_EVERLIGHT) => {
+                InputEvent::Key('4') | InputEvent::Click(_, MENU_SELECT_EVERLIGHT) => {
                     Some(MenuPick::Game(GameChoice::Everlight))
                 }
-                InputEvent::Key('9') | InputEvent::Click(_, MENU_SELECT_STARRINGE) => {
+                InputEvent::Key('5') | InputEvent::Click(_, MENU_SELECT_STARRINGE) => {
                     Some(MenuPick::Game(GameChoice::StarRing))
                 }
-                InputEvent::Key('0') | InputEvent::Click(_, MENU_SELECT_PACHINKO) => {
+                InputEvent::Key('6') | InputEvent::Click(_, MENU_SELECT_PACHINKO) => {
                     Some(MenuPick::Game(GameChoice::Pachinko))
                 }
-                InputEvent::Key('=') | InputEvent::Click(_, MENU_SELECT_EXPEDITION) => {
-                    Some(MenuPick::Game(GameChoice::Expedition))
-                }
-                // 数字キーと `=` はゲームで使う。設定は `-` へ回す。
-                // `-` / `=` は index.html のタップ用正規表現が拾える文字。
+                // 数字キーはゲームで使うので、設定は `-` に置く。
                 InputEvent::Key('-') | InputEvent::Click(_, MENU_SELECT_SETTINGS) => {
                     Some(MenuPick::Settings)
                 }
@@ -381,20 +372,14 @@ fn dispatch_event(event: &InputEvent, app_state: &Rc<RefCell<AppState>>) {
                     InputEvent::Key('3') | InputEvent::Click(_, SETTINGS_RESET_METROPOLIS) => {
                         *confirm_reset = Some(GameChoice::Metropolis);
                     }
-                    InputEvent::Key('4') | InputEvent::Click(_, SETTINGS_RESET_LOOPMARCH) => {
-                        *confirm_reset = Some(GameChoice::LoopMarch);
-                    }
-                    InputEvent::Key('5') | InputEvent::Click(_, SETTINGS_RESET_EVERLIGHT) => {
+                    InputEvent::Key('4') | InputEvent::Click(_, SETTINGS_RESET_EVERLIGHT) => {
                         *confirm_reset = Some(GameChoice::Everlight);
                     }
-                    InputEvent::Key('6') | InputEvent::Click(_, SETTINGS_RESET_STARRINGE) => {
+                    InputEvent::Key('5') | InputEvent::Click(_, SETTINGS_RESET_STARRINGE) => {
                         *confirm_reset = Some(GameChoice::StarRing);
                     }
-                    InputEvent::Key('7') | InputEvent::Click(_, SETTINGS_RESET_PACHINKO) => {
+                    InputEvent::Key('6') | InputEvent::Click(_, SETTINGS_RESET_PACHINKO) => {
                         *confirm_reset = Some(GameChoice::Pachinko);
-                    }
-                    InputEvent::Key('8') | InputEvent::Click(_, SETTINGS_RESET_EXPEDITION) => {
-                        *confirm_reset = Some(GameChoice::Expedition);
                     }
                     InputEvent::Key('k') | InputEvent::Click(_, SETTINGS_SCROLL_UP) => {
                         adjust_scroll(scroll, -SETTINGS_SCROLL_STEP);
@@ -439,12 +424,9 @@ fn perform_reset(game: &GameChoice) {
         GameChoice::Cookie => cli_sim_game_escape::games::cookie::save::delete_save(),
         GameChoice::Abyss => cli_sim_game_escape::games::abyss::save::delete_save(),
         GameChoice::Metropolis => cli_sim_game_escape::games::metropolis::save::delete_save(),
-        GameChoice::LoopMarch => cli_sim_game_escape::games::loopmarch::save::delete_save(),
         GameChoice::Everlight => cli_sim_game_escape::games::everlight::save::delete_save(),
         GameChoice::StarRing => cli_sim_game_escape::games::starringe::save::delete_save(),
         GameChoice::Pachinko => cli_sim_game_escape::games::pachinko::save::delete_save(),
-        GameChoice::Expedition => cli_sim_game_escape::games::expedition::save::delete_save(),
-        _ => {}
     }
     #[cfg(not(target_arch = "wasm32"))]
     let _ = game;
@@ -490,8 +472,8 @@ fn main() -> io::Result<()> {
                 KeyCode::Up => InputEvent::Key('k'),
                 KeyCode::Down => InputEvent::Key('j'),
                 // Enter is a synonym for the A button — confirms whatever
-                // the cursor is currently highlighting (RPG menus, main
-                // menu game selection, etc.). ' ' is the canonical char
+                // the cursor is currently highlighting (main menu game
+                // selection, etc.). ' ' is the canonical char
                 // for A; mapping Enter to it lets us reuse all existing
                 // handlers without per-scene Enter wiring.
                 KeyCode::Enter => InputEvent::Key(' '),
@@ -631,32 +613,6 @@ fn render_menu(
             .split(chunks[1]);
         (hchunks[0], Some(hchunks[1]))
     };
-
-    // Menu items — driven by a single source of truth (MENU_ENTRIES) so
-    // adding a new game is one entry edit. Each card occupies 3 visual
-    // rows: blank / title / description; sharing the action ID across
-    // title + desc lets the player tap either row.
-    // accent はゲームの「顔」となる固有色。タイトル文字に常時乗せることで、
-    // 一覧をスクロールした時にどのゲームか色で識別できる。ゲーム内 UI とも
-    // 共有できるよう `theme::accent` を単一ソースにしている
-    // (「設定」は GameChoice を持たないメニュー項目なので固定色のまま)。
-    // 先頭の digit は数字キーによるショートカット (dispatch_event 参照) を
-    // 常時可視化する — 存在を知らないと使われない機能だったため。
-    type Entry = (char, &'static str, &'static str, u16, char, Color);
-    const MENU_ENTRIES: &[Entry] = &[
-        ('1', "Cookie Factory", "クッキーをクリックして増やす放置ゲーム", MENU_SELECT_COOKIE, '▶', theme::accent(&GameChoice::Cookie)),
-        ('2', "Tiny Factory", "工場を作って生産ラインを最適化する放置ゲーム", MENU_SELECT_FACTORY, '▶', theme::accent(&GameChoice::Factory)),
-        ('3', "Dungeon Dive", "ダンジョンを探索して帰還するローグライト風RPG", MENU_SELECT_RPG, '▶', theme::accent(&GameChoice::Rpg)),
-        ('4', "深淵潜行 (Abyss Idle)", "自動戦闘で深層を目指す放置型ローグダンジョン", MENU_SELECT_ABYSS, '▶', theme::accent(&GameChoice::Abyss)),
-        ('5', "神の戦場 (God Field)", "4人で戦うターン制カードバトルロイヤル", MENU_SELECT_GODFIELD, '▶', theme::accent(&GameChoice::Godfield)),
-        ('6', "Idle Metropolis", "AIが街を建てるのを眺める放置シティビルダー", MENU_SELECT_METROPOLIS, '▶', theme::accent(&GameChoice::Metropolis)),
-        ('7', "周回討伐", "地形を配置し勇者が自動周回するローグライト", MENU_SELECT_LOOPMARCH, '▶', theme::accent(&GameChoice::LoopMarch)),
-        ('8', "常夜灯", "降り注ぐ魔物から灯を守る縦画面バレットヘヴン", MENU_SELECT_EVERLIGHT, '▶', theme::accent(&GameChoice::Everlight)),
-        ('9', "星環", "上空から降る鉱石を公転武装で刈り取る放置採掘", MENU_SELECT_STARRINGE, '▶', theme::accent(&GameChoice::StarRing)),
-        ('0', "玉響", "釘を読んで台を選び玉の行方に祈るパチンコホール", MENU_SELECT_PACHINKO, '▶', theme::accent(&GameChoice::Pachinko)),
-        ('=', "遠征団", "糧がたまる→短い遠征→絆だけ育つ。放置では強くならない", MENU_SELECT_EXPEDITION, '▶', theme::accent(&GameChoice::Expedition)),
-        ('-', "設定", "セーブデータの管理", MENU_SELECT_SETTINGS, '⚙', Color::Gray),
-    ];
 
     let menu_block = Block::default()
         .borders(borders)
@@ -1001,18 +957,6 @@ fn render_settings_main(
 
     cl.push(Line::from(""));
 
-    // 周回討伐
-    cl.push_clickable(
-        Line::from(vec![
-            Span::styled(" ✕ ", Style::default().fg(Color::Red)),
-            Span::styled("周回討伐", Style::default().fg(Color::White)),
-            Span::styled(" — データをリセット", Style::default().fg(Color::DarkGray)),
-        ]),
-        SETTINGS_RESET_LOOPMARCH,
-    );
-
-    cl.push(Line::from(""));
-
     // 常夜灯
     cl.push_clickable(
         Line::from(vec![
@@ -1047,27 +991,6 @@ fn render_settings_main(
         SETTINGS_RESET_PACHINKO,
     );
 
-    // 遠征団
-    cl.push_clickable(
-        Line::from(vec![
-            Span::styled(" ✕ ", Style::default().fg(Color::Red)),
-            Span::styled("遠征団", Style::default().fg(Color::Green)),
-            Span::styled(" — データをリセット", Style::default().fg(Color::DarkGray)),
-        ]),
-        SETTINGS_RESET_EXPEDITION,
-    );
-
-    cl.push(Line::from(""));
-    cl.push(Line::from(""));
-    cl.push(Line::from(Span::styled(
-        " ※ Tiny Factory / Dungeon Dive / God Field は",
-        Style::default().fg(Color::DarkGray),
-    )));
-    cl.push(Line::from(Span::styled(
-        "   セーブデータがありません",
-        Style::default().fg(Color::DarkGray),
-    )));
-
     let block = Block::default()
         .borders(borders)
         .border_style(Style::default().fg(Color::Green))
@@ -1090,12 +1013,9 @@ fn render_confirm_dialog(
         GameChoice::Cookie => "Cookie Factory",
         GameChoice::Abyss => "深淵潜行",
         GameChoice::Metropolis => "Idle Metropolis",
-        GameChoice::LoopMarch => "周回討伐",
         GameChoice::Everlight => "常夜灯",
         GameChoice::StarRing => "星環",
         GameChoice::Pachinko => "玉響",
-        GameChoice::Expedition => "遠征団",
-        _ => "Unknown",
     };
 
     let mut cl = ClickableList::new();
@@ -1169,7 +1089,7 @@ mod tests {
         // 幅依存のレイアウトを一通り踏む。selected は先頭・中間・末尾
         // (= 設定, ⚙ マーカー) を網羅する。
         for &(w, h) in &[(40u16, 30u16), (60, 30), (100, 40)] {
-            for selected in [0u8, 5, MENU_LAST_INDEX] {
+            for selected in [0u8, 3, MENU_LAST_INDEX] {
                 render_menu_to_test_backend(w, h, selected);
             }
         }
@@ -1184,18 +1104,13 @@ mod tests {
     /// 「selected=i で描画した時、そのカード自身のタップ対象は必ず見える
     /// 範囲に入る」という auto-scroll の契約を検証する。
     fn assert_selected_card_is_always_reachable(width: u16, height: u16) {
-        const ACTION_IDS: [u16; 12] = [
+        const ACTION_IDS: [u16; 7] = [
             MENU_SELECT_COOKIE,
-            MENU_SELECT_FACTORY,
-            MENU_SELECT_RPG,
             MENU_SELECT_ABYSS,
-            MENU_SELECT_GODFIELD,
             MENU_SELECT_METROPOLIS,
-            MENU_SELECT_LOOPMARCH,
             MENU_SELECT_EVERLIGHT,
             MENU_SELECT_STARRINGE,
             MENU_SELECT_PACHINKO,
-            MENU_SELECT_EXPEDITION,
             MENU_SELECT_SETTINGS,
         ];
         for (i, &action_id) in ACTION_IDS.iter().enumerate() {
@@ -1216,14 +1131,77 @@ mod tests {
         assert_selected_card_is_always_reachable(40, 40);
     }
 
+    /// カードの番号・タップ・カーソル選択は別々の対応表を持つ (`MENU_ENTRIES`、
+    /// `dispatch_event` の match、`menu_pick_for`)。片方だけずれると画面の
+    /// 表示と違うゲームが開くため、3 経路が同じ行き先へ着くことを確認する。
+    #[test]
+    fn number_key_tap_and_cursor_open_the_card_shown_on_screen() {
+        let expected = [
+            ("Cookie Factory", Some(GameChoice::Cookie)),
+            ("深淵潜行 (Abyss Idle)", Some(GameChoice::Abyss)),
+            ("Idle Metropolis", Some(GameChoice::Metropolis)),
+            ("常夜灯", Some(GameChoice::Everlight)),
+            ("星環", Some(GameChoice::StarRing)),
+            ("玉響", Some(GameChoice::Pachinko)),
+            ("設定", None),
+        ];
+        assert_eq!(MENU_ENTRIES.len(), expected.len());
+        assert_eq!(MENU_LAST_INDEX as usize, expected.len() - 1);
+        for (i, (entry, (name, choice))) in MENU_ENTRIES.iter().zip(expected).enumerate() {
+            assert_eq!(entry.1, name);
+            let events = [
+                InputEvent::Key(entry.0),
+                InputEvent::Click(ClickScope::Menu, entry.3),
+                InputEvent::Key(' '),
+            ];
+            for event in events {
+                let state = Rc::new(RefCell::new(AppState::Menu { scroll: 0, selected: i as u8 }));
+                dispatch_event(&event, &state);
+                let opened = match &*state.borrow() {
+                    AppState::Playing { game } => Some(game.choice()),
+                    AppState::Settings { .. } => None,
+                    AppState::Menu { .. } => panic!("{name}: {event:?} でメニューに留まった"),
+                };
+                assert_eq!(opened, choice, "{name}: {event:?}");
+            }
+        }
+    }
+
+    /// リセットは取り消せないので、選んだ行と違うゲームのセーブを消さないこと。
+    #[test]
+    fn settings_reset_targets_the_selected_game() {
+        let rows = [
+            ('1', SETTINGS_RESET_COOKIE, GameChoice::Cookie),
+            ('2', SETTINGS_RESET_ABYSS, GameChoice::Abyss),
+            ('3', SETTINGS_RESET_METROPOLIS, GameChoice::Metropolis),
+            ('4', SETTINGS_RESET_EVERLIGHT, GameChoice::Everlight),
+            ('5', SETTINGS_RESET_STARRINGE, GameChoice::StarRing),
+            ('6', SETTINGS_RESET_PACHINKO, GameChoice::Pachinko),
+        ];
+        for (key, action_id, choice) in rows {
+            for event in [InputEvent::Key(key), InputEvent::Click(ClickScope::Settings, action_id)] {
+                let state = Rc::new(RefCell::new(AppState::Settings {
+                    confirm_reset: None,
+                    scroll: Cell::new(0),
+                }));
+                dispatch_event(&event, &state);
+                let target = match &*state.borrow() {
+                    AppState::Settings { confirm_reset, .. } => confirm_reset.clone(),
+                    _ => None,
+                };
+                assert_eq!(target, Some(choice.clone()), "{event:?}");
+            }
+        }
+    }
+
     /// 装飾用の軌道パネルはワイドレイアウトでのみ描画される
     /// (`render_camp_ambience` と同じ規約)。ナロー幅では
     /// `Constraint::Length(22)` 分の列を消費しないぶん、リストの
     /// 折り返し幅がワイド時と変わるだけで panic しないことを確認する。
     #[test]
     fn render_menu_orbit_panel_does_not_panic_for_various_selections() {
-        let entries: Vec<(Color, &str)> = (0..11).map(|_| (Color::LightMagenta, "x")).collect();
-        for selected in 0u8..11 {
+        let entries: Vec<(Color, &str)> = (0..=MENU_LAST_INDEX).map(|_| (Color::LightMagenta, "x")).collect();
+        for selected in 0..=MENU_LAST_INDEX {
             let mut terminal = Terminal::new(TestBackend::new(22, 20)).unwrap();
             terminal
                 .draw(|f| {

@@ -32,7 +32,7 @@ cl.push_clickable(Line::from("Buy Cursor $10"), BUY_PRODUCER_BASE);
 利用可能な Builder:
 - `TabBar` — タブナビゲーション
 - `ClickableList` — 縦リスト（スクロール・テキスト折り返し対応）
-- `ClickableGrid` — 2Dグリッド（Factory 用）
+- `ClickableGrid` — 2Dグリッド（Idle Metropolis の街、常夜灯の戦場）
 
 ### Rule 2: フィルタロジックは State メソッドに集約する
 

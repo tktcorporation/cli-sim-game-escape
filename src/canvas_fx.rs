@@ -20,9 +20,9 @@
 //! | `Marker::Quadrant` | 2×2。帯が出にくい | **未使用**（手動 ▖▗ は Metropolis） | ソリッドなシルエット |
 //! | `Marker::Sextant` / `Octant` | 2×3 / 2×4 密充填 | **未使用・フォント要注意** | 高密度シルエット（要検証） |
 //! | `Marker::Dot` / `Block` / `Bar` | 1×1 | **未使用** | 粗い HUD チャート |
-//! | 手動 box-drawing / ░▒▓█ | セル単位 | Factory / Metropolis | 機械・タイル・道路 |
+//! | 手動 box-drawing / ░▒▓█ | セル単位 | Metropolis | 建物・タイル・道路 |
 //! | `Color::Rgb` | 24bit | Everlight / Pachinko 等 | 連続パレット |
-//! | tachyonfx (`effects`) | Buffer post-process | Abyss / RPG / Everlight | フラッシュ・シェーダ風 |
+//! | tachyonfx (`effects`) | Buffer post-process | Abyss / Everlight | フラッシュ・シェーダ風 |
 //!
 //! フォントカバレッジの目視確認は
 //! `dump_marker_resolution_catalog`（`--ignored --nocapture`）を使う。
@@ -50,39 +50,6 @@ pub fn filled_ellipse_points(cx: f64, cy: f64, rx: f64, ry: f64, step: f64) -> V
         y += step;
     }
     points
-}
-
-/// 数値の推移 `values` (各要素は 0.0〜1.0 に正規化済み) を、連続する線分
-/// `(x1, y1, x2, y2)` の列にマッピングする。折れ線グラフを `Line` shape の
-/// 並びとして描く時に使う。
-///
-/// `y_at_zero`/`y_at_one` で value=0/1 に対応する y 座標を指定する
-/// (Canvas の y_bounds の向き次第でどちらが上か変わるため、呼び出し側に
-/// 委ねる)。
-pub fn history_line_segments(
-    values: &[f64],
-    x_start: f64,
-    x_end: f64,
-    y_at_zero: f64,
-    y_at_one: f64,
-) -> Vec<(f64, f64, f64, f64)> {
-    if values.len() < 2 {
-        return Vec::new();
-    }
-    let n = values.len();
-    let point_at = |i: usize| {
-        let px = x_start + (x_end - x_start) * (i as f64 / (n - 1) as f64);
-        let v = values[i].clamp(0.0, 1.0);
-        let py = y_at_zero + (y_at_one - y_at_zero) * v;
-        (px, py)
-    };
-    (1..n)
-        .map(|i| {
-            let (px0, py0) = point_at(i - 1);
-            let (px1, py1) = point_at(i);
-            (px0, py0, px1, py1)
-        })
-        .collect()
 }
 
 /// 塗りつぶした軸並行矩形の内部座標を返す。`(x0,y0)`〜`(x1,y1)` の大小関係は
@@ -152,33 +119,6 @@ mod tests {
     fn filled_ellipse_points_empty_for_non_positive_radius() {
         assert!(filled_ellipse_points(0.0, 0.0, 0.0, 3.0, 0.5).is_empty());
         assert!(filled_ellipse_points(0.0, 0.0, 5.0, -1.0, 0.5).is_empty());
-    }
-
-    #[test]
-    fn history_line_segments_connects_every_consecutive_pair() {
-        let values = [0.0, 0.5, 1.0, 0.25];
-        let segs = history_line_segments(&values, 0.0, 30.0, 0.0, 10.0);
-        assert_eq!(segs.len(), values.len() - 1);
-        // 最初の点は x_start・value=0 (=y_at_zero)、最後は x_end・value=0.25。
-        assert_eq!((segs[0].0, segs[0].1), (0.0, 0.0));
-        let (last_x2, last_y2) = (segs.last().unwrap().2, segs.last().unwrap().3);
-        assert_eq!(last_x2, 30.0);
-        assert!((last_y2 - 2.5).abs() < 1e-9);
-    }
-
-    #[test]
-    fn history_line_segments_clamps_out_of_range_values() {
-        let values = [-1.0, 2.0];
-        let segs = history_line_segments(&values, 0.0, 10.0, 0.0, 10.0);
-        assert_eq!(segs.len(), 1);
-        assert_eq!(segs[0].1, 0.0); // -1.0 は 0.0 にクランプ
-        assert_eq!(segs[0].3, 10.0); // 2.0 は 1.0 にクランプ
-    }
-
-    #[test]
-    fn history_line_segments_needs_at_least_two_points() {
-        assert!(history_line_segments(&[0.5], 0.0, 10.0, 0.0, 10.0).is_empty());
-        assert!(history_line_segments(&[], 0.0, 10.0, 0.0, 10.0).is_empty());
     }
 
     #[test]
