@@ -1,19 +1,11 @@
 //! もぐら — 線を引いて出かけると、もぐらがその通りに掘り進んでいる放置採掘。
-//!
-//! 指を滑らせて線を引くので、位置は `crate::pointer` から毎フレーム読む。
-//! 10 ticks/sec のままでは指への追従が遅れるため、同じ時計を `STEPS_PER_TICK`
-//! に刻んだ固定ステップで進める。刻みは一定なので、シミュレーターも同じ結果になる。
 
-mod away;
-#[cfg(any(target_arch = "wasm32", test))]
 mod codec;
 pub mod logic;
 pub mod relics;
 pub mod render;
-pub mod save;
 #[cfg(test)]
 mod simulator;
-mod ui;
 pub mod world;
 
 use std::cell::RefCell;
@@ -25,38 +17,28 @@ use ratzilla::ratatui::Frame;
 
 use crate::games::{Game, GameChoice};
 use crate::input::{ClickScope, ClickState, InputEvent};
-use crate::pointer::{self, Pointer};
-use crate::{dot_field, sound, BACK_TO_MENU};
-use away::Clock;
+use crate::games::kit::away::Clock;
+use crate::games::kit::{self, store, ui, Stepper, Touch, SECOND};
+use crate::{dot_field, pointer, sound, BACK_TO_MENU};
 use logic::{State, Tool};
 
 pub const BUY: u16 = 1;
 pub const COLLECT: u16 = 10;
 pub const CLIMB: u16 = 11;
 
-/// 1 tick (100ms) をいくつに刻むか。60ステップ/秒になる。
-const STEPS_PER_TICK: u32 = 6;
-/// 1フレームで追いつく上限。止まっていたタブに戻った時、一気に進めない。
-/// 止まっていた間のぶんは、留守として `State::leave` がまとめて進める。
-const MAX_STEPS_PER_FRAME: u64 = 30;
-const SECOND: u32 = 60;
+const SAVE_KEY: &str = "mogura_save_v1";
+/// これより短い途切れは留守とみなさない (秒)。
+const MIN_GAP: f64 = 20.0;
 
-/// 1ステップぶんの入力。位置は操作を受け付ける面の中の割合 (0..1)。
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Touch {
-    pub x: f32,
-    pub y: f32,
-    pub down: bool,
-    pub pressed: bool,
-    pub released: bool,
+#[cfg(target_arch = "wasm32")]
+pub fn delete_save() {
+    store::remove(SAVE_KEY);
 }
 
 pub struct MoguraGame {
     state: State,
     clock: Clock,
-    ticks: u64,
-    steps_done: u64,
-    seen: Pointer,
+    stepper: Stepper,
 }
 
 impl Default for MoguraGame {
@@ -65,25 +47,15 @@ impl Default for MoguraGame {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-fn seed() -> u32 {
-    (js_sys::Math::random() * u32::MAX as f64) as u32
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn seed() -> u32 {
-    7
-}
-
 impl MoguraGame {
     pub fn new() -> Self {
-        let (state, clock) = save::load().unwrap_or_else(|| (State::new(seed()), Clock::default()));
-        Self { state, clock, ticks: 0, steps_done: 0, seen: pointer::poll() }
+        let (state, clock) = store::load(SAVE_KEY, codec::decode).unwrap_or_else(|| (State::new(kit::seed()), Clock::default()));
+        Self { state, clock, stepper: Stepper::default() }
     }
 
     fn step(&mut self, touch: Touch) {
         if self.state.clock.is_multiple_of(SECOND) {
-            if let Some(gap) = self.clock.gap() {
+            if let Some(gap) = self.clock.gap(MIN_GAP) {
                 self.state.leave(gap);
                 self.save();
             }
@@ -112,7 +84,9 @@ impl MoguraGame {
     }
 
     fn save(&self) {
-        save::save(&self.state, self.clock);
+        if let Some(json) = codec::encode(&self.state, self.clock) {
+            store::save(SAVE_KEY, &json);
+        }
     }
 }
 
@@ -136,29 +110,12 @@ impl Game for MoguraGame {
     }
 
     fn tick(&mut self, delta_ticks: u32) {
-        self.ticks += delta_ticks as u64;
+        self.stepper.tick(delta_ticks);
     }
 
-    /// 時計が進んだぶんだけ固定ステップを回す。押した/離したは最初の1歩だけに渡す。
     fn set_frame_alpha(&mut self, alpha: f64) {
-        let target = self.ticks * STEPS_PER_TICK as u64 + (alpha * STEPS_PER_TICK as f64) as u64;
-        let steps = target.saturating_sub(self.steps_done).min(MAX_STEPS_PER_FRAME);
-        self.steps_done = target.max(self.steps_done);
-        if steps == 0 {
-            return;
-        }
-        let now = pointer::poll();
-        let mut touch = Touch {
-            x: now.x,
-            y: now.y,
-            down: now.down,
-            pressed: now.presses != self.seen.presses,
-            released: now.releases != self.seen.releases,
-        };
-        self.seen = now;
-        for _ in 0..steps {
+        for touch in self.stepper.steps(alpha) {
             self.step(touch);
-            (touch.pressed, touch.released) = (false, false);
         }
     }
 
@@ -176,36 +133,6 @@ impl Game for MoguraGame {
             return;
         }
         pointer::capture(Some(render::render(&self.state, f, area, &mut click_state.borrow_mut())));
-    }
-}
-
-/// xorshift32。シミュレーターで同じ展開を再現できるよう、種はゲームが持つ。
-#[derive(Clone, Debug)]
-pub struct Rng(u32);
-
-impl Rng {
-    pub fn new(seed: u32) -> Self {
-        Self(if seed == 0 { 0x9E37_79B9 } else { seed })
-    }
-
-    pub fn roll(&mut self) -> u32 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 17;
-        self.0 ^= self.0 << 5;
-        self.0
-    }
-
-    /// 0.0 以上 1.0 未満。
-    pub fn unit(&mut self) -> f32 {
-        (self.roll() >> 8) as f32 / (1 << 24) as f32
-    }
-
-    pub fn range(&mut self, lo: f32, hi: f32) -> f32 {
-        lo + (hi - lo) * self.unit()
-    }
-
-    pub fn below(&mut self, n: usize) -> usize {
-        (self.unit() * n as f32) as usize % n.max(1)
     }
 }
 

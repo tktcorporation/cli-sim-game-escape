@@ -585,6 +585,8 @@
 
         // 土を削る。こすっている間は1秒に10回ほど鳴るので、ごく小さく。
         drill: function(c) { noiseBurst(c, 0.07, 0.025, 420 + Math.random() * 160); },
+        // 灯りが棚から棚へ跳ぶ。1秒に5〜9回鳴る。
+        tick: function(c) { tone(c, 'triangle', 1180, 0.03, 0.03); },
         // ── abyss ──
         // 自分が被弾。低音 + 短ノイズ。
         hit_hero:  function(c) {

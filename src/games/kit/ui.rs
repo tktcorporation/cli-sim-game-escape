@@ -1,4 +1,4 @@
-//! もぐら — 文字とボタンの描画。絵は `render.rs` が点描で描く。
+//! 文字とボタンの描画。絵は各ゲームの `render.rs` が点描で描く。
 
 use ratzilla::ratatui::layout::{Alignment, Rect};
 use ratzilla::ratatui::style::{Color, Modifier, Style};

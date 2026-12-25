@@ -20,6 +20,10 @@ use ratzilla::ratatui::Frame;
 /// 光の強さ。各成分 0.0〜1.0。加算で重ねるため途中では 1.0 を超えてよい。
 pub type Rgb = [f32; 3];
 
+pub fn rgb(r: u8, g: u8, b: u8) -> Rgb {
+    [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0]
+}
+
 pub fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
     let t = t.clamp(0.0, 1.0);
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
@@ -62,6 +66,13 @@ impl DotField {
     pub fn set(&mut self, x: i32, y: i32, color: Rgb) {
         if let Some(i) = self.index(x, y) {
             self.dots[i] = color;
+        }
+    }
+
+    /// 物で覆う。後ろの光は `opacity` のぶんだけ隠れる。
+    pub fn cover(&mut self, x: i32, y: i32, color: Rgb, opacity: f32) {
+        if let Some(i) = self.index(x, y) {
+            self.dots[i] = mix(self.dots[i], color, opacity);
         }
     }
 

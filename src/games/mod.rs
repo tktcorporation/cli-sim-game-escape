@@ -3,6 +3,8 @@
 pub mod abyss;
 pub mod cookie;
 pub mod everlight;
+pub mod jihan;
+mod kit;
 pub mod metropolis;
 pub mod mogura;
 pub mod pachinko;
@@ -61,6 +63,8 @@ pub enum GameChoice {
     Pachinko,
     /// もぐら — 線を引いて出かけると、その通りに掘り進んでいる放置採掘
     Mogura,
+    /// 自販機 — 閉まらない店の棚を並べ、町に台を増やしていく放置経営
+    Jihan,
 }
 
 /// Top-level application state.
@@ -98,5 +102,6 @@ pub fn create_game(choice: &GameChoice) -> Box<dyn Game> {
         GameChoice::StarRing => Box::new(starringe::StarRingGame::new()),
         GameChoice::Pachinko => Box::new(pachinko::PachinkoGame::new()),
         GameChoice::Mogura => Box::new(mogura::MoguraGame::new()),
+        GameChoice::Jihan => Box::new(jihan::JihanGame::new()),
     }
 }

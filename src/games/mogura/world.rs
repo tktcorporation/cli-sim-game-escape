@@ -2,7 +2,7 @@
 
 use super::relics;
 use crate::dot_field::{mix, Rgb};
-use super::Rng;
+use crate::games::kit::Rng;
 
 pub const W: i32 = 108;
 pub const SURFACE: i32 = 40;

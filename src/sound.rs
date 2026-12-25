@@ -19,7 +19,7 @@
 //! - 購入系: `purchase`, `enhance`
 //! - 進化系: `level_up`
 //! - 汎用フィードバック (複数ゲームで使う想定): `damage`, `victory`
-//! - 1秒に何度も鳴る前提の軽い音: `ember`, `drill`
+//! - 1秒に何度も鳴る前提の軽い音: `ember`, `drill`, `tick`
 //! - abyss: `gacha`, `hit_hero`, `boss_appear`, `floor_clear`, `critical`
 
 #[cfg(target_arch = "wasm32")]
@@ -69,6 +69,8 @@ pub const VICTORY: &str = "victory";
 pub const EMBER: &str = "ember";
 /// 土を削る音。こすっている間、鳴らし続ける。
 pub const DRILL: &str = "drill";
+/// 灯りが1つ進む音。
+pub const TICK: &str = "tick";
 
 pub const GACHA: &str = "gacha";
 pub const HIT_HERO: &str = "hit_hero";

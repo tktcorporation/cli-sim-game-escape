@@ -3,8 +3,8 @@
 
 use super::logic::{Desk, State, Tool, FLARE, RUB_H, RUB_W};
 use super::world::{index, Sight, HOME};
-use super::away::HOUR;
-use super::Touch;
+use crate::games::kit::away::HOUR;
+use crate::games::kit::Touch;
 
 fn wait(s: &mut State, secs: u32) {
     for _ in 0..secs * 60 {
