@@ -68,6 +68,18 @@ pub struct Seed {
     pub seed: u32,
 }
 
+impl Seed {
+    /// 殻の点1つの固さ。
+    pub fn hard(&self) -> f32 {
+        HARDER.powi(self.tier as i32) as f32 * TOUGH[self.size]
+    }
+
+    /// 無傷の点が耐える傷。
+    pub fn toughness(&self, dot: Dot) -> f32 {
+        self.hard() * match dot { Dot::Empty => 0.0, Dot::Crust | Dot::Core => 1.0, Dot::Deep => 1.8, Dot::Ore => 2.2 }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Planet {
     pub of: Seed,
@@ -76,8 +88,9 @@ pub struct Planet {
     pub hp: Vec<f32>,
     /// 点ごとの明るさのむら。
     pub grain: Vec<f32>,
-    pub core: f32,
-    pub core_max: f32,
+    /// 芯の残り。1発の傷は芯の1億分の1を下回ることがあり、f32 では減らなくなる。
+    pub core: f64,
+    pub core_max: f64,
 }
 
 /// 芯の、広さあたりの固さ。
@@ -125,9 +138,8 @@ impl Planet {
                 }
             }
         }
-        let hard = HARDER.powi(of.tier as i32) as f32 * TOUGH[of.size];
-        let hp = dots.iter().map(|d| hard * match d { Dot::Empty => 0.0, Dot::Crust => 1.0, Dot::Deep => 1.8, Dot::Ore => 2.2, Dot::Core => 1.0 }).collect();
-        let core_max = hard * core * core * CORE_HARD;
+        let hp = dots.iter().map(|&d| of.toughness(d)).collect();
+        let core_max = (of.hard() * core * core * CORE_HARD) as f64;
         Self { of, radius, dots, hp, grain, core: core_max, core_max }
     }
 
@@ -145,11 +157,6 @@ impl Planet {
 
     pub fn at(&self, i: usize) -> (f32, f32) {
         at(i, self.radius)
-    }
-
-    /// 残っている点の割合。
-    pub fn left(&self) -> f32 {
-        self.dots.iter().filter(|&&d| d != Dot::Empty).count() as f32 / (self.radius * self.radius) as f32 / 2.8
     }
 }
 

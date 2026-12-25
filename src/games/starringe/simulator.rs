@@ -175,3 +175,19 @@ fn big_planets_pay_and_small_planets_fill_the_sky() {
     eprintln!("小{small:?} 大{big:?}");
     assert!(big.0 > small.0 * 1.1 && small.1 > big.1);
 }
+
+#[test]
+#[ignore = "調整のための書き出し"]
+fn months() {
+    for size in 0..3 {
+        let mut s = play(11, 5, Aim::Skim, Mix::Fit, brisk);
+        for visit in 0..60 * 4 {
+            shop(&mut s, Mix::Fit);
+            s.picked = size;
+            s.away(6.0 * 3_600.0);
+            if [28, 56, 120, 239].contains(&visit) {
+                eprintln!("大きさ{size} {:>3}日 ★{} 威{} 小{:.1} 中{:.1} 大{:.1}時間", visit / 4, s.stars.len(), s.power, s.eta(&s.next[0]) / 3600.0, s.eta(&s.next[1]) / 3600.0, s.eta(&s.next[2]) / 3600.0);
+            }
+        }
+    }
+}

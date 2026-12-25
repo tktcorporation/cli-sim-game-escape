@@ -16,7 +16,7 @@ use crate::input::ClickState;
 
 const HEADER: u16 = 2;
 const FOOTER: u16 = 4;
-/// 環と、次の星の候補が重ならずに入る広さ。横向きの電話では足りない。
+/// 縮めた環と、次の星の候補が読める広さ。横向きの電話では足りない。
 const MIN_ROWS: u16 = 17;
 const MIN_COLS: u16 = 24;
 /// 候補の星を描く縮尺。
@@ -98,22 +98,32 @@ fn notices(s: &State, f: &mut Frame, field: Rect) {
     }
 }
 
+/// 星の中心を原点にして描く面。
 struct Scene {
     field: DotField,
     c: (f32, f32),
+    /// 環ごとの縮み。
+    z: f32,
 }
 
 impl Scene {
+    fn at(&self, x: f32, y: f32) -> (f32, f32) {
+        (self.c.0 + x * self.z, self.c.1 + y * self.z)
+    }
+
     fn dot(&mut self, x: f32, y: f32, c: Rgb) {
-        self.field.set((self.c.0 + x).round() as i32, (self.c.1 + y).round() as i32, c);
+        let (x, y) = self.at(x, y);
+        self.field.set(x.round() as i32, y.round() as i32, c);
     }
 
     fn add(&mut self, x: f32, y: f32, c: Rgb, a: f32) {
-        self.field.add((self.c.0 + x).round() as i32, (self.c.1 + y).round() as i32, c, a);
+        let (x, y) = self.at(x, y);
+        self.field.add(x.round() as i32, y.round() as i32, c, a);
     }
 
     fn glow(&mut self, x: f32, y: f32, r: f32, c: Rgb, a: f32) {
-        self.field.glow(self.c.0 + x, self.c.1 + y, r, c, a);
+        let (x, y) = self.at(x, y);
+        self.field.glow(x, y, r * self.z, c, a);
     }
 }
 
@@ -124,15 +134,16 @@ fn compose(s: &State, area: Rect) -> DotField {
     let time = s.clock as f32 / 60.0;
     let (cx, cy) = s.center();
     let shake = (s.quake * s.quake * 3.0 * (time * 61.0).sin(), s.quake * s.quake * 3.0 * (time * 47.0).cos());
-    let mut scene = Scene { field, c: (cx + shake.0, cy + shake.1) };
+    let mut scene = Scene { field, c: (cx + shake.0, cy + shake.1), z: s.zoom() };
     night(s, &mut scene, w, h, time);
     ring(s, &mut scene, time);
     // 着くまでの間は、下の候補の場所から大きくなりながら上がってくる。
     let t = 1.0 - (s.arrive / ARRIVE).clamp(0.0, 1.0);
     let t = t * t * (3.0 - 2.0 * t);
     let from = s.slot(s.came);
-    let at = ((from.0 - cx) * (1.0 - t), (from.1 - cy) * (1.0 - t));
-    planet(&mut scene, &s.planet, at, s.squeeze() * SMALL * (1.0 - t) + t, s.spin(), time);
+    let z = scene.z;
+    let at = ((from.0 - cx) / z * (1.0 - t), (from.1 - cy) / z * (1.0 - t));
+    planet(&mut scene, &s.planet, at, s.squeeze() * SMALL / z * (1.0 - t) + t, s.spin(), time);
     if s.arrive <= 0.0 {
         aim(s, &mut scene, time);
     }
@@ -197,9 +208,12 @@ fn ring(s: &State, scene: &mut Scene, time: f32) {
 
 fn planet(scene: &mut Scene, p: &Planet, at: (f32, f32), scale: f32, spin: f32, time: f32) {
     let r = p.radius as f32;
+    let (cx, cy) = scene.at(at.0, at.1);
+    let whole = scale;
+    let scale = scale * scene.z;
     let reach = (r * scale).ceil() as i32;
     let colors = p.of.kind.colors();
-    let hurt = 1.0 - p.core / p.core_max;
+    let hurt = 1.0 - (p.core / p.core_max) as f32;
     let beat = 0.5 + 0.5 * (time * (2.0 + hurt * 9.0)).sin();
     let core = mix(colors[3], [1.0; 3], 0.25 + 0.55 * hurt * beat);
     let (sin, cos) = (-spin).sin_cos();
@@ -222,15 +236,15 @@ fn planet(scene: &mut Scene, p: &Planet, at: (f32, f32), scale: f32, spin: f32, 
                     let grain = p.grain[i];
                     let base = colors[match dot { Dot::Deep => 1, Dot::Ore => 2, _ => 0 }];
                     let wide = (p.radius * 2 + 1) as usize;
-                    let cut = scale > 0.9 && [i + 1, i.wrapping_sub(1), i + wide, i.wrapping_sub(wide)].iter().any(|&j| p.dots.get(j).is_none_or(|&d| d == Dot::Empty));
+                    let cut = whole > 0.9 && [i + 1, i.wrapping_sub(1), i + wide, i.wrapping_sub(wide)].iter().any(|&j| p.dots.get(j).is_none_or(|&d| d == Dot::Empty));
                     let shine = if dot == Dot::Ore { 0.86 + 0.22 * (time * 2.2 + lx * 0.9 + ly * 1.3).sin() } else { grain * sun };
                     base.map(|c| c * shine * if cut { 1.32 } else { 1.0 })
                 }
             };
-            scene.dot(at.0 + sx as f32, at.1 + sy as f32, c);
+            scene.field.set((cx + sx as f32).round() as i32, (cy + sy as f32).round() as i32, c);
         }
     }
-    scene.glow(at.0, at.1, r * scale * 0.75, colors[3], 0.16 + 0.20 * hurt + 0.06 * beat);
+    scene.glow(at.0, at.1, r * whole * 0.75, colors[3], 0.16 + 0.20 * hurt + 0.06 * beat);
 }
 
 fn aim(s: &State, scene: &mut Scene, time: f32) {
@@ -307,8 +321,8 @@ fn body(scene: &mut Scene, gun: Gun, x: f32, y: f32) {
 
 /// 下に並ぶ、次の星の候補。
 fn choices(s: &State, scene: &mut Scene, w: f32, h: f32, time: f32) {
-    let c = scene.c;
-    scene.c = (0.0, 0.0);
+    let (c, z) = (scene.c, scene.z);
+    (scene.c, scene.z) = ((0.0, 0.0), 1.0);
     for x in 0..w as i32 {
         scene.field.add(x, (h - s.strip()) as i32, [0.30, 0.38, 0.52], if x % 3 == 0 { 0.45 } else { 0.0 });
     }
@@ -327,5 +341,5 @@ fn choices(s: &State, scene: &mut Scene, w: f32, h: f32, time: f32) {
             }
         }
     }
-    scene.c = c;
+    (scene.c, scene.z) = (c, z);
 }

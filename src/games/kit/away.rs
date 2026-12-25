@@ -44,14 +44,12 @@ pub fn spell(secs: f64) -> String {
 
 /// 桁の大きい数を短く読ませる。
 pub fn short(n: f64) -> String {
-    match n {
-        n if n >= 1e20 => format!("{:.1}垓", n / 1e20),
-        n if n >= 1e16 => format!("{:.1}京", n / 1e16),
-        n if n >= 1e12 => format!("{:.1}兆", n / 1e12),
-        n if n >= 1e8 => format!("{:.1}億", n / 1e8),
-        n if n >= 1e5 => format!("{:.0}万", n / 1e4),
-        n if n >= 1e4 => format!("{:.1}万", n / 1e4),
-        n => format!("{}", n as u32),
+    let unit = [(1e20, "垓"), (1e16, "京"), (1e12, "兆"), (1e8, "億"), (1e4, "万")].into_iter().find(|&(u, _)| n >= u);
+    match unit {
+        // 狭いボタンにも収まるよう、数字は4桁までにする。
+        Some((u, name)) if n / u < 10.0 || (u > 1e4 && n / u < 100.0) => format!("{:.1}{name}", n / u),
+        Some((u, name)) => format!("{:.0}{name}", n / u),
+        None => format!("{}", n as u32),
     }
 }
 

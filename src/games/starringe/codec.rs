@@ -16,8 +16,8 @@ struct Body {
     tier: u32,
     seed: u32,
     /// 芯に残っている割合。
-    core: f32,
-    /// 点ごとの残り (16進で1桁、0 は欠けた点)。無傷の星は空。
+    core: f64,
+    /// 点ごとの残り (16進で1桁、0 は欠けた点)。削り始めていない星は空。
     left: String,
 }
 
@@ -45,15 +45,13 @@ struct Save {
 /// 傷の細かさ。
 const FULL: u32 = 15;
 
-fn pack(p: &Planet) -> Body {
-    let whole = Planet::new(p.of);
+fn pack(p: &Planet, dug: bool) -> Body {
     let digit = |i: usize| match p.dots[i] {
         Dot::Empty => 0,
         // 残っている点が、欠けた点に化けないようにする。
-        _ => ((p.hp[i] / whole.hp[i] * FULL as f32).round() as u32).clamp(1, FULL),
+        _ => ((p.hp[i] / p.of.toughness(p.dots[i]) * FULL as f32).round() as u32).clamp(1, FULL),
     };
-    let touched = p.hp != whole.hp || p.dots != whole.dots;
-    let left = if touched { (0..p.dots.len()).filter_map(|i| char::from_digit(digit(i), 16)).collect() } else { String::new() };
+    let left = if dug { (0..p.dots.len()).filter_map(|i| char::from_digit(digit(i), 16)).collect() } else { String::new() };
     Body { kind: p.of.kind as usize, size: p.of.size, tier: p.of.tier, seed: p.of.seed, core: p.core / p.core_max, left }
 }
 
@@ -78,8 +76,8 @@ pub fn encode(s: &State, clock: Clock) -> Option<String> {
     let save = Save {
         time: s.time,
         coins: s.coins,
-        planet: pack(&s.planet),
-        next: s.next.iter().map(pack).collect(),
+        planet: pack(&s.planet, true),
+        next: s.next.iter().map(|p| pack(p, false)).collect(),
         picked: s.picked,
         aim: s.aim,
         guns: s.guns.iter().map(|&g| g == Gun::Beam).collect(),
@@ -126,7 +124,7 @@ mod tests {
         s.stars.add(Star { kind: Kind::Iron, size: 2 });
         let (back, _) = decode(&encode(&s, Clock::default()).unwrap()).unwrap();
         assert_eq!(back.planet.dots, s.planet.dots);
-        assert!((back.planet.core - s.planet.core).abs() < s.planet.core_max * 0.01);
+        assert!((back.planet.core - s.planet.core).abs() < s.planet.core_max * 1e-9);
         assert_eq!((back.guns.clone(), back.stars.clone(), back.coins), (s.guns.clone(), s.stars.clone(), s.coins));
         assert_eq!(back.next.iter().map(|p| p.of).collect::<Vec<_>>(), s.next.iter().map(|p| p.of).collect::<Vec<_>>());
     }

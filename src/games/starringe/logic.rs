@@ -246,14 +246,15 @@ impl State {
     /// 今の砲で、この星の芯が割れるまでのおよその秒数。
     pub fn eta(&self, p: &Planet) -> f64 {
         let (beam, bomb) = p.of.kind.weakness();
-        let hard = p.core_max / (super::planet::core_radius(p.of.size).powi(2) * super::planet::CORE_HARD);
+        let hard = p.of.hard();
         let crust = (p.radius as f32 - super::planet::core_radius(p.of.size)) * hard;
         let per_beam = BEAM * beam * self.force();
         let per_bomb = BLAST * bomb * self.force() / FUSE;
         let (beams, bombs) = (self.count(Gun::Beam) as f32, self.count(Gun::Bomb) as f32);
         // 殻に道を開ける時間と、芯を削る時間。
-        let reach = crust * 9.0 / (per_beam * beams + per_bomb * bombs * 9.0);
-        let core = p.core / (per_beam * beams + per_bomb * bombs * 26.0 * ON_CORE);
+        // 爆弾は、飛ぶ間と、もう何も無い所まで届く爆風のぶんだけ見かけより遅い。
+        let reach = crust * 9.0 / (per_beam * beams + per_bomb * bombs * 7.0);
+        let core = p.core as f32 / (per_beam * beams + per_bomb * bombs * 20.5 * ON_CORE);
         (reach + core) as f64
     }
 
@@ -294,6 +295,12 @@ impl State {
 
     pub fn to_screen(&self, p: (f32, f32)) -> (f32, f32) {
         turn(p, self.spin())
+    }
+
+    /// 環ごとの縮み。面が狭い時だけ、環が収まるまで縮める。
+    pub fn zoom(&self) -> f32 {
+        let (cx, cy) = self.center();
+        (cx.min(cy) / (RING + 1.0)).min(1.0)
     }
 
     pub fn strip(&self) -> f32 {
@@ -358,7 +365,8 @@ impl State {
         let (w, h) = self.view.get();
         let at = (touch.x * w, touch.y * h);
         let (cx, cy) = self.center();
-        let (x, y) = (at.0 - cx, at.1 - cy);
+        let z = self.zoom();
+        let (x, y) = ((at.0 - cx) / z, (at.1 - cy) / z);
         let (far, edge) = (x.hypot(y), self.planet.radius as f32);
         if touch.pressed {
             self.grip = if at.1 > h - self.strip() {
@@ -388,10 +396,11 @@ impl State {
         }
     }
 
+    /// 狙いを点の真ん中へ寄せる。角を狙うと光線がすり抜けて、いつまでも掘り終わらない。
     /// 欠けた所を押したら、一番近い残りを狙う。
     fn snap(&self, (x, y): (f32, f32)) -> (f32, f32) {
         if self.planet.solid(x, y) {
-            return (x, y);
+            return (x.round(), y.round());
         }
         let near = |p: &(f32, f32)| (p.0 - x).hypot(p.1 - y);
         let left = (0..self.planet.dots.len()).filter(|&i| self.planet.dots[i] != Dot::Empty).map(|i| self.planet.at(i));
@@ -496,6 +505,10 @@ impl State {
 
     /// 留守の爆弾。飛ぶ間を省いて、当たる所で破裂させる。
     fn lob(&mut self, from: (f32, f32), dir: (f32, f32), shots: f32) {
+        // 1発目で割れた時の残りは、流れてくる途中の次の星へ当てない。
+        if self.arrive > 0.0 {
+            return;
+        }
         for s in 0..(RING * 2.0) as i32 {
             let at = (from.0 + dir.0 * s as f32, from.1 + dir.1 * s as f32);
             let p = self.to_planet(at);
@@ -585,10 +598,11 @@ impl State {
         if self.arrive > 0.0 {
             return;
         }
+        let harm = harm as f64;
         // 報酬の一部は、芯を削っている間に少しずつ入る。割れるまで数字が止まっていると、
         // 最初の星で何も起きていないように見える。
         let bite = harm.min(self.planet.core) / self.planet.core_max;
-        self.earn(self.prize(&self.planet.of) * TRICKLE * bite as f64);
+        self.earn(self.prize(&self.planet.of) * TRICKLE * bite);
         self.planet.core -= harm;
         if self.planet.core <= 0.0 {
             self.shatter();
@@ -827,5 +841,72 @@ mod tests {
         assert!(s.buy(Buy::Bomb));
         assert_eq!((s.count(Gun::Beam), s.count(Gun::Bomb), s.coins), (SOCKETS - 1, 1, coins));
         assert!(s.guns.iter().zip(&s.sparks).all(|(g, x)| *g == Gun::Beam || x.is_none()));
+    }
+    /// 光線1発の傷が芯のごく一部でも、眺めている間に芯が減る。
+    #[test]
+    fn a_huge_core_still_wears_down_while_watching() {
+        let mut s = State::new(3);
+        (s.guns, s.power) = (vec![Gun::Beam; 8], 61);
+        s.planet = Planet::new(Seed { kind: Kind::Rock, size: 2, tier: 80, seed: 9 });
+        // 殻は先に掘り終えておく。
+        s.planet.dots.iter_mut().filter(|d| **d != Dot::Core).for_each(|d| *d = Dot::Empty);
+        let share = |s: &State| 1.0 - s.planet.core / s.planet.core_max;
+        run(&mut s, 600.0);
+        let seen = share(&s);
+        s.away(600.0);
+        let gone = share(&s) - seen;
+        assert!(seen > 0.0 && (0.8..1.25).contains(&(seen / gone)), "眺めた{seen:e} / 留守{gone:e}");
+    }
+
+    #[test]
+    fn a_long_absence_never_digs_the_planet_that_is_still_arriving() {
+        for seed in 0..12 {
+            let mut s = State::new(seed);
+            (s.guns, s.power) = (vec![Gun::Bomb; 8], 12);
+            while s.stars.is_empty() {
+                s.fire(3.0);
+            }
+            assert_eq!(s.planet.dots, Planet::new(s.planet.of).dots);
+        }
+    }
+
+    #[test]
+    fn every_aim_is_dug_out_sooner_or_later() {
+        let mut s = State::new(3);
+        for k in 0..60 {
+            s.planet = Planet::new(Seed { kind: Kind::Rock, size: 0, tier: 0, seed: k + 1 });
+            s.planet.core = f64::MAX;
+            let (a, r) = (k as f32 * 2.4, 6.0 + (k % 12) as f32);
+            let at = s.snap((a.cos() * r, a.sin() * r));
+            s.aim = Some(at);
+            let mut n = 0;
+            while s.planet.solid(at.0, at.1) {
+                s.step(Touch::default());
+                n += 1;
+                assert!(n < 60 * 120, "{at:?} を掘り終えない");
+            }
+        }
+    }
+
+    /// 候補の下に出す長さは、選ぶ手がかりになるくらい当たる。
+    #[test]
+    fn the_estimate_is_close_for_either_gun() {
+        for (guns, power) in [(vec![Gun::Beam; 2], 2), (vec![Gun::Bomb; 2], 2), (vec![Gun::Beam, Gun::Beam, Gun::Bomb, Gun::Bomb], 4)] {
+            for size in 0..2 {
+                let mut ratio: Vec<f64> = (0..5).map(|k| {
+                    let mut s = State::new(40 + k);
+                    (s.guns, s.power) = (guns.clone(), power + size as u32 * 9);
+                    s.planet = Planet::new(Seed { kind: Kind::Rock, size, tier: 0, seed: 70 + k });
+                    let told = s.eta(&s.planet);
+                    while s.stars.is_empty() {
+                        s.step(Touch::default());
+                    }
+                    s.time / told
+                }).collect();
+                ratio.sort_by(f64::total_cmp);
+                eprintln!("{guns:?} 大きさ{size}: 実際は見積もりの{:.2}倍", ratio[2]);
+                assert!((0.8..1.25).contains(&ratio[2]), "{guns:?} 大きさ{size}: {ratio:?}");
+            }
+        }
     }
 }

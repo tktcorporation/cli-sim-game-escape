@@ -48,7 +48,7 @@ pub trait Game {
 
 /// Which game the player has selected (or is choosing).
 ///
-/// セーブの localStorage キーは各ゲームの `save.rs` が持つ。`loopmarch_save`・
+/// セーブの localStorage キーは各ゲームのモジュールが持つ。`loopmarch_save`・
 /// `expedition_save_v1`・`starringe_save` は、もう読まないデータがブラウザに
 /// 残っているキーなので、使い回さない。
 #[derive(Clone, Debug, PartialEq)]
