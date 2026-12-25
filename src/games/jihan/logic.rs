@@ -528,11 +528,13 @@ impl State {
                 if !arrives || w.again {
                     continue;
                 }
-                if let Some(slot) = serve(&w.guest, &mut m.slots) {
+                // 新しい台の最初の1人は、並べた物を必ず買う。棚へ入れた手応えをすぐ返す。
+                let opening = m.love == 0.0;
+                if let Some(slot) = serve(&w.guest, &mut m.slots).or_else(|| opening.then(|| take_any(&mut m.slots)).flatten()) {
                     let item = m.slots[slot].item.unwrap_or(0);
                     let paid = (SHELF[item].gain as f32 * worth).round() as u64;
                     w.got = Some(item);
-                    m.love += if item == w.guest.want { 1.0 } else { 0.0 };
+                    m.love += if opening || item == w.guest.want { 1.0 } else { 0.0 };
                     m.recent[0] += paid;
                     self.money = self.money.saturating_add(paid);
                     if watched {
@@ -830,6 +832,13 @@ fn guest(rng: &mut Rng, weights: &[f32; PEOPLE], total: f32, site: usize, sky: S
     Guest { person, want, parched: rng.unit() < PARCHED, taste }
 }
 
+/// 残っている棚から、先頭の1本を取る。
+fn take_any(slots: &mut [Slot; SLOTS]) -> Option<usize> {
+    let k = slots.iter().position(|s| s.item.is_some() && s.left > 0)?;
+    slots[k].left -= 1;
+    Some(k)
+}
+
 /// 客が買う棚。欲しい物が無ければ近い物で済ませ、それも無ければ帰る。
 fn serve(g: &Guest, slots: &mut [Slot; SLOTS]) -> Option<usize> {
     let worth = |i: usize| if i == g.want { f32::MAX } else { g.taste[i] };
@@ -1091,6 +1100,21 @@ mod tests {
             // 選んでから棚を押しても置ける。
             s.step(touch(slot_at(size, 0), true, true, false));
             assert_eq!(s.machines[0].as_ref().unwrap().slots[0].item, Some(1), "{size:?}");
+        }
+    }
+
+    #[test]
+    fn the_first_guest_after_the_first_can_always_buys() {
+        for seed in 1..40 {
+            let mut s = State::new(seed);
+            for _ in 0..200 {
+                s.step(Touch::default());
+            }
+            s.put(0, 0, 0);
+            for _ in 0..60 * 15 {
+                s.step(Touch::default());
+            }
+            assert!(s.money > 0, "種 {seed}");
         }
     }
 }
