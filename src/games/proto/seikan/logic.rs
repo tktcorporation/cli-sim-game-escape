@@ -37,6 +37,8 @@ const SHELL_SPEED: f32 = 52.0;
 /// 芯に当たった爆弾は、芯の点の数だけ傷を与える。塊なので効きを抑える。
 const ON_CORE: f32 = 0.42;
 
+/// 芯の報酬のうち、割れる前に少しずつ入る割合。
+const TRICKLE: f64 = 0.6;
 const POWER: f64 = 1.25;
 /// 星が割れてから、次の星が真ん中に着くまで。
 pub const ARRIVE: f32 = 1.3;
@@ -234,7 +236,7 @@ impl State {
                 let other = if buy == Buy::Beam { Gun::Bomb } else { Gun::Beam };
                 (self.count(other) > 0).then_some(0.0)
             }
-            _ => Some((45.0 * 2.9f64.powi(self.guns.len() as i32 - 1)).floor()),
+            _ => Some((30.0 * 3.0f64.powi(self.guns.len() as i32 - 1)).floor()),
         }
     }
 
@@ -594,6 +596,10 @@ impl State {
         if self.arrive > 0.0 {
             return;
         }
+        // 報酬の一部は、芯を削っている間に少しずつ入る。割れるまで数字が止まっていると、
+        // 最初の星で何も起きていないように見える。
+        let bite = harm.min(self.planet.core) / self.planet.core_max;
+        self.earn(self.prize(&self.planet.of) * TRICKLE * bite as f64);
         self.planet.core -= harm;
         if self.planet.core <= 0.0 {
             self.shatter();
@@ -603,7 +609,7 @@ impl State {
     /// 芯が割れた。残りの殻は散り、選んでおいた星がすぐ流れてくる。
     fn shatter(&mut self) {
         let of = self.planet.of;
-        let prize = self.prize(&of);
+        let prize = self.prize(&of) * (1.0 - TRICKLE);
         self.earn(prize);
         if !self.quiet {
             let colors = of.kind.colors();
@@ -735,6 +741,16 @@ mod tests {
         assert!(secs > 25, "{secs}秒では、割れる手応えが無い");
         run(&mut s, 3.0);
         assert!(s.sparks.iter().any(|x| x.is_some()), "次の星をもう撃っている");
+    }
+
+    /// 狙い方をまだ知らない人でも、30秒ほどで最初の買い物ができる。
+    #[test]
+    fn the_first_purchase_comes_quickly_even_without_aiming() {
+        for seed in 0..8 {
+            let mut s = State::new(seed);
+            run(&mut s, 35.0);
+            assert!(s.cost(Buy::Bomb).is_some_and(|c| c <= s.coins), "種{seed}: 35秒で{:.0}", s.coins);
+        }
     }
 
     #[test]

@@ -86,7 +86,7 @@ fn brisk(s: &State) -> usize {
 
 fn total(s: &State) -> f64 {
     // 払った分も含めた稼ぎの代わりに、同じ買い方どうしで所持金と強さを比べる。
-    (0..s.power).map(|l| 70.0 * 1.75f64.powi(l as i32)).sum::<f64>() + (1..s.guns.len()).map(|n| 45.0 * 2.9f64.powi(n as i32 - 1)).sum::<f64>() + s.coins
+    (0..s.power).map(|l| 70.0 * 1.75f64.powi(l as i32)).sum::<f64>() + (1..s.guns.len()).map(|n| 30.0 * 3.0f64.powi(n as i32 - 1)).sum::<f64>() + s.coins
 }
 
 #[test]
