@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::away::Clock;
+use crate::games::kit::away::Clock;
 use super::logic::{Node, State};
 use super::relics;
 
@@ -172,7 +172,7 @@ mod tests {
         assert!(json.contains(",0]"));
         let (mut back, _) = decode(&json).unwrap();
         for _ in 0..60 {
-            back.step(super::super::Touch::default());
+            back.step(crate::games::kit::Touch::default());
         }
     }
 }

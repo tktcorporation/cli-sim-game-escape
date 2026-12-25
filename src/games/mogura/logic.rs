@@ -9,8 +9,8 @@ use std::cell::Cell;
 use super::relics;
 use super::world::{layer_at, surface_at, Sight, World, DOTS_PER_METER, H, HOME, RICHES, SURFACE, W};
 use crate::dot_field::Rgb;
-use super::away::HOUR;
-use super::{Rng, Touch};
+use crate::games::kit::away::HOUR;
+use crate::games::kit::{Rng, Touch};
 use crate::sound;
 
 pub const STEP: f64 = 1.0 / 60.0;

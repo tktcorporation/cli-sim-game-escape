@@ -26,6 +26,7 @@ pub const fn accent(choice: &GameChoice) -> Color {
         GameChoice::StarRing => Color::Yellow,
         GameChoice::Pachinko => Color::White,
         GameChoice::Mogura => Color::LightRed,
+        GameChoice::Jihan => Color::LightGreen,
     }
 }
 
@@ -105,6 +106,7 @@ mod tests {
             GameChoice::StarRing,
             GameChoice::Pachinko,
             GameChoice::Mogura,
+            GameChoice::Jihan,
         ];
         let colors: Vec<Color> = choices.iter().map(accent).collect();
         for i in 0..colors.len() {

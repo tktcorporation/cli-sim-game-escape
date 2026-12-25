@@ -7,8 +7,8 @@ use ratzilla::ratatui::text::Line;
 use ratzilla::ratatui::Frame;
 
 use crate::dot_field::{mix, DotField, Rgb};
-use super::away::{short, spell};
-use super::ui::{self, AIR, FAINT, GOLD, GOOD, QUIET, TEXT};
+use crate::games::kit::away::{short, spell};
+use crate::games::kit::ui::{self, AIR, FAINT, GOLD, GOOD, QUIET, TEXT};
 use crate::input::ClickState;
 
 use super::logic::{Desk, Harvest, Job, Rub, State, Tool, CRATE, RUB_H, RUB_W};
