@@ -9,7 +9,7 @@
 //!
 //! - ブラウザ: 端末グリッドの**背面**に敷いた1枚の canvas へ点を渡す
 //!   (`window.__paintDotField`、描画は index.html)。文字とクリック判定は
-//!   これまでどおり前面の `<pre>` が持つ。canvas は `pointer-events: none`
+//!   前面の `<pre>` が持つ。canvas は `pointer-events: none`
 //!   かつ `<pre>` より後ろなので、`elementFromPoint` によるセル特定に
 //!   影響しない。
 //! - それ以外 (テスト・文字 dump): 同じ点を Braille に落としてバッファへ書く。
@@ -93,11 +93,6 @@ impl DotField {
         for c in self.dots.iter_mut().flatten() {
             *c *= keep;
         }
-    }
-
-    #[cfg(test)]
-    pub fn brightness(&self, x: usize, y: usize) -> f32 {
-        self.dots[y * self.width + x].into_iter().fold(0.0, f32::max)
     }
 
     /// 面をその領域へ出力する。
