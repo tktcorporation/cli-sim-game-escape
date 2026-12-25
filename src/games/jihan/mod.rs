@@ -39,7 +39,7 @@ const MIN_GAP: f64 = 3.0;
 const ARMED: u32 = 4 * SECOND;
 /// 1度目の押しがそのまま2度目に数えられないよう、受け付けを待つ長さ。
 const ARMING: u32 = 40;
-/// 画面が替わった直後、同じ指の2度押しで別の物を買わないための間。
+/// 押す物が替わった直後、同じ指の2度押しで別の物を買わないための間。
 const SETTLE: u32 = 30;
 
 #[cfg(target_arch = "wasm32")]
@@ -51,7 +51,7 @@ pub struct JihanGame {
     state: State,
     clock: Clock,
     stepper: Stepper,
-    /// ボタンで画面が替わった時刻 (`State::clock`)。
+    /// 押す物が替わった時刻 (`State::clock`)。
     turned: Option<u32>,
 }
 
@@ -72,7 +72,11 @@ impl JihanGame {
     /// 閉じていた間や、裏に回っていた間の店を回す。
     fn catch_up(&mut self) {
         if let Some(gap) = self.clock.gap(MIN_GAP) {
+            let view = self.state.view;
             self.state.away(gap);
+            if self.state.view != view {
+                self.turned = Some(self.state.clock);
+            }
             self.save();
         }
     }
@@ -129,7 +133,7 @@ impl JihanGame {
             MOVE_ON => self.move_on().then_some(sound::SELECT),
             _ => return,
         };
-        if self.state.view != view {
+        if self.state.view != view || (action_id == BUY_HERE && done.is_some()) {
             self.turned = Some(self.state.clock);
         }
         sound::play(done.unwrap_or(sound::ERROR));
@@ -139,7 +143,7 @@ impl JihanGame {
     fn key(&mut self, key: char) -> bool {
         let town = self.state.view == View::Town;
         self.act(match key {
-            // 町をゆずる2度目は別の鍵にする。押しっぱなしでは進まない。
+            // 町をゆずる2度目は別のキーにする。押しっぱなしでは進まない。
             '1' if town && self.state.complete() && self.state.leaving == 0 => MOVE_ON,
             '2' if town && self.state.leaving > 0 => MOVE_ON,
             '1' if town => BUY_GOOD,
@@ -287,6 +291,11 @@ mod tests {
         game.act(BUY_SITE);
         game.act(BUY_HERE);
         assert_eq!((game.state.known, game.state.owned()), (known, 2));
+        run(&mut game, 40);
+        game.state.go(View::At(2));
+        game.act(BUY_HERE);
+        game.act(BUY_HERE);
+        assert_eq!((game.state.known, game.state.owned()), (known, 3), "台を買ったボタンが次の缶に替わっても買わない");
     }
 
     #[test]

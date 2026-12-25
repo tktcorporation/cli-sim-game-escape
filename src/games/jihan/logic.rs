@@ -107,7 +107,7 @@ pub struct Walker {
 #[derive(Clone, Debug)]
 pub struct Machine {
     pub slots: [Slot; SLOTS],
-    /// 欲しい物が買えた客の累計。増えるほど人が寄る。
+    /// 欲しい物が買えた客 (と、最初の1人) の累計。増えるほど人が寄る。
     pub love: f32,
     /// 買えずに待っている客 (誰が、何を)。
     pub wishes: Vec<(usize, usize)>,
