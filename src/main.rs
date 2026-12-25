@@ -36,9 +36,10 @@ pub const MENU_SELECT_PACHINKO: u16 = 6;
 pub const MENU_SELECT_SETTINGS: u16 = 7;
 pub const MENU_SCROLL_UP: u16 = 8;
 pub const MENU_SCROLL_DOWN: u16 = 9;
+pub const MENU_SELECT_MOGURA: u16 = 20;
 
-/// Last valid index of the main menu cards (6 games + settings → 0..=6).
-const MENU_LAST_INDEX: u8 = 6;
+/// Last valid index of the main menu cards (7 games + settings → 0..=7).
+const MENU_LAST_INDEX: u8 = 7;
 
 /// Cursor → menu action, used for the A button on the main menu.
 enum MenuPick {
@@ -54,6 +55,7 @@ fn menu_pick_for(idx: u8) -> MenuPick {
         3 => MenuPick::Game(GameChoice::Everlight),
         4 => MenuPick::Game(GameChoice::StarRing),
         5 => MenuPick::Game(GameChoice::Pachinko),
+        6 => MenuPick::Game(GameChoice::Mogura),
         _ => MenuPick::Settings,
     }
 }
@@ -77,6 +79,7 @@ const MENU_ENTRIES: &[MenuEntry] = &[
     ('4', "常夜灯", "降り注ぐ魔物から灯を守る縦画面バレットヘヴン", MENU_SELECT_EVERLIGHT, '▶', theme::accent(&GameChoice::Everlight)),
     ('5', "星環", "上空から降る鉱石を公転武装で刈り取る放置採掘", MENU_SELECT_STARRINGE, '▶', theme::accent(&GameChoice::StarRing)),
     ('6', "玉響", "釘を読んで台を選び玉の行方に祈るパチンコホール", MENU_SELECT_PACHINKO, '▶', theme::accent(&GameChoice::Pachinko)),
+    ('7', "もぐら", "線を引いて出かけると掘り進んでいる放置採掘", MENU_SELECT_MOGURA, '▶', theme::accent(&GameChoice::Mogura)),
     ('-', "設定", "セーブデータの管理", MENU_SELECT_SETTINGS, '⚙', Color::Gray),
 ];
 
@@ -91,6 +94,7 @@ const SETTINGS_CONFIRM_YES: u16 = 16;
 const SETTINGS_CONFIRM_NO: u16 = 17;
 const SETTINGS_SCROLL_UP: u16 = 18;
 const SETTINGS_SCROLL_DOWN: u16 = 19;
+const SETTINGS_RESET_MOGURA: u16 = 21;
 /// 1クリック/1行キー入力あたりのスクロール量。
 const SETTINGS_SCROLL_STEP: i32 = 3;
 
@@ -293,6 +297,9 @@ fn dispatch_event(event: &InputEvent, app_state: &Rc<RefCell<AppState>>) {
                 InputEvent::Key('6') | InputEvent::Click(_, MENU_SELECT_PACHINKO) => {
                     Some(MenuPick::Game(GameChoice::Pachinko))
                 }
+                InputEvent::Key('7') | InputEvent::Click(_, MENU_SELECT_MOGURA) => {
+                    Some(MenuPick::Game(GameChoice::Mogura))
+                }
                 // 数字キーはゲームで使うので、設定は `-` に置く。
                 InputEvent::Key('-') | InputEvent::Click(_, MENU_SELECT_SETTINGS) => {
                     Some(MenuPick::Settings)
@@ -381,6 +388,9 @@ fn dispatch_event(event: &InputEvent, app_state: &Rc<RefCell<AppState>>) {
                     InputEvent::Key('6') | InputEvent::Click(_, SETTINGS_RESET_PACHINKO) => {
                         *confirm_reset = Some(GameChoice::Pachinko);
                     }
+                    InputEvent::Key('7') | InputEvent::Click(_, SETTINGS_RESET_MOGURA) => {
+                        *confirm_reset = Some(GameChoice::Mogura);
+                    }
                     InputEvent::Key('k') | InputEvent::Click(_, SETTINGS_SCROLL_UP) => {
                         adjust_scroll(scroll, -SETTINGS_SCROLL_STEP);
                     }
@@ -427,6 +437,7 @@ fn perform_reset(game: &GameChoice) {
         GameChoice::Everlight => cli_sim_game_escape::games::everlight::save::delete_save(),
         GameChoice::StarRing => cli_sim_game_escape::games::starringe::save::delete_save(),
         GameChoice::Pachinko => cli_sim_game_escape::games::pachinko::save::delete_save(),
+        GameChoice::Mogura => cli_sim_game_escape::games::mogura::save::delete_save(),
     }
     #[cfg(not(target_arch = "wasm32"))]
     let _ = game;
@@ -501,7 +512,11 @@ fn main() -> io::Result<()> {
             // Get current timestamp for game time.  Without a high-res clock
             // the game effectively pauses (delta_ticks stays 0), which is
             // acceptable for the rare headless / no-Performance-API case.
-            let delta_ticks = game_time.borrow_mut().update(now_ms().unwrap_or(0.0));
+            let (delta_ticks, frame_alpha) = {
+                let mut clock = game_time.borrow_mut();
+                let ticks = clock.update(now_ms().unwrap_or(0.0));
+                (ticks, clock.alpha())
+            };
 
             let mut state = app_state.borrow_mut();
             // Stamp the frame with the scope of click targets it'll register,
@@ -524,6 +539,7 @@ fn main() -> io::Result<()> {
                     if delta_ticks > 0 {
                         game.tick(delta_ticks);
                     }
+                    game.set_frame_alpha(frame_alpha);
 
                     game.render(f, size, &click_state);
 
@@ -991,6 +1007,18 @@ fn render_settings_main(
         SETTINGS_RESET_PACHINKO,
     );
 
+    cl.push(Line::from(""));
+
+    // もぐら
+    cl.push_clickable(
+        Line::from(vec![
+            Span::styled(" ✕ ", Style::default().fg(Color::Red)),
+            Span::styled("もぐら", Style::default().fg(Color::White)),
+            Span::styled(" — データをリセット", Style::default().fg(Color::DarkGray)),
+        ]),
+        SETTINGS_RESET_MOGURA,
+    );
+
     let block = Block::default()
         .borders(borders)
         .border_style(Style::default().fg(Color::Green))
@@ -1016,6 +1044,7 @@ fn render_confirm_dialog(
         GameChoice::Everlight => "常夜灯",
         GameChoice::StarRing => "星環",
         GameChoice::Pachinko => "玉響",
+        GameChoice::Mogura => "もぐら",
     };
 
     let mut cl = ClickableList::new();
@@ -1104,13 +1133,14 @@ mod tests {
     /// 「selected=i で描画した時、そのカード自身のタップ対象は必ず見える
     /// 範囲に入る」という auto-scroll の契約を検証する。
     fn assert_selected_card_is_always_reachable(width: u16, height: u16) {
-        const ACTION_IDS: [u16; 7] = [
+        const ACTION_IDS: [u16; 8] = [
             MENU_SELECT_COOKIE,
             MENU_SELECT_ABYSS,
             MENU_SELECT_METROPOLIS,
             MENU_SELECT_EVERLIGHT,
             MENU_SELECT_STARRINGE,
             MENU_SELECT_PACHINKO,
+            MENU_SELECT_MOGURA,
             MENU_SELECT_SETTINGS,
         ];
         for (i, &action_id) in ACTION_IDS.iter().enumerate() {
@@ -1143,6 +1173,7 @@ mod tests {
             ("常夜灯", Some(GameChoice::Everlight)),
             ("星環", Some(GameChoice::StarRing)),
             ("玉響", Some(GameChoice::Pachinko)),
+            ("もぐら", Some(GameChoice::Mogura)),
             ("設定", None),
         ];
         assert_eq!(MENU_ENTRIES.len(), expected.len());
@@ -1177,6 +1208,7 @@ mod tests {
             ('4', SETTINGS_RESET_EVERLIGHT, GameChoice::Everlight),
             ('5', SETTINGS_RESET_STARRINGE, GameChoice::StarRing),
             ('6', SETTINGS_RESET_PACHINKO, GameChoice::Pachinko),
+            ('7', SETTINGS_RESET_MOGURA, GameChoice::Mogura),
         ];
         for (key, action_id, choice) in rows {
             for event in [InputEvent::Key(key), InputEvent::Click(ClickScope::Settings, action_id)] {
