@@ -191,7 +191,7 @@ fn parade(s: &State, v: &Show) -> Vec<super::logic::Unit> {
 fn overlay(s: &State, v: &Show, f: &mut Frame, field: Rect) {
     let y = field.height / 6;
     if let Some(b) = v.banners.first() {
-        let tone = ui::color(b.tone.map(|c| c * (b.left / 0.3).min(1.0)));
+        let tone = ui::color(b.tone.map(|c| c * kit::coarse((b.left / 0.3).min(1.0))));
         ui::label(f, field, y, Line::from(vec![ui::bold(format!("【{}】", b.mark), tone), ui::bold(format!(" {}", b.text), TEXT)]));
     }
     if let Some(h) = s.haul.filter(|_| v.haul_age < 6.0) {
@@ -211,9 +211,9 @@ fn casts(s: &State, v: &Show, f: &mut Frame, area: Rect, cs: &mut ClickState) {
             continue;
         }
         let full = s.charge[k] >= 1.0;
-        let pulse = if s.usable(k) { 0.25 + 0.25 * (v.time * 6.0).sin() } else { 0.0 };
-        let tone = mix(ARMY[k].tone, kit::WHITE, pulse + v.lit[k] * 0.5);
-        let c = ui::color(tone.map(|x| x * if full { 1.0 } else { 0.30 + 0.25 * s.charge[k] }));
+        let pulse = if s.usable(k) { 0.5 * kit::blink(v.time) } else { 0.0 };
+        let tone = mix(ARMY[k].tone, kit::WHITE, pulse + kit::coarse(v.lit[k]) * 0.5);
+        let c = ui::color(tone.map(|x| x * if full { 1.0 } else { 0.30 + 0.25 * kit::coarse(s.charge[k]) }));
         // 細い札には1文字、余裕があれば技の名を出す。
         let name = if r.width as usize >= ARMY[k].skill.chars().count() * 2 + 2 { ARMY[k].skill } else { ARMY[k].name };
         let label = if full || r.width < 6 { ui::bold(name, c) } else { ui::span("▁▂▃▄▅▆▇"[..3 * ((s.charge[k] * 7.0) as usize + 1).min(7)].to_string(), c) };
@@ -250,7 +250,7 @@ fn tiles(s: &State, v: &Show, f: &mut Frame, area: Rect, cs: &mut ClickState, ro
         let can = s.rice >= price;
         let edge = foes.iter().map(|&b| against(k, b)).sum::<f64>() / foes.len() as f64;
         let sign = if edge > 1.15 { ui::span("▲", GOOD) } else if edge < 0.88 { ui::span("▼", ALERT) } else { ui::span("", TEXT) };
-        let tone = ui::color(mix(ARMY[k].tone, kit::WHITE, v.lit[k] * 0.6));
+        let tone = ui::color(mix(ARMY[k].tone, kit::WHITE, kit::coarse(v.lit[k]) * 0.6));
         // 3桁の兵数が入らない細い札では、名と▲を残して数を省く。
         let count = Some(s.count[k].to_string()).filter(|n| 2 + n.len() + sign.width() <= r.width.saturating_sub(2) as usize);
         let mut lines = vec![Line::from(vec![ui::bold(ARMY[k].name, tone), ui::span(count.unwrap_or_default(), TEXT), sign])];

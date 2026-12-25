@@ -41,7 +41,7 @@ pub fn render(s: &State, v: &Show, f: &mut Frame, area: Rect, cs: &mut ClickStat
     let mut y = field.y + field.height;
     build(s, v, f, Rect::new(area.x, y, area.width, 1));
     y += 1;
-    hand(s, v, f, Rect::new(area.x, y, area.width, cards), cs);
+    hand(s, f, Rect::new(area.x, y, area.width, cards), cs);
     y += cards;
     perms(s, f, Rect::new(area.x, y, area.width, perm), cs);
     y += perm;
@@ -209,7 +209,7 @@ fn overlay(s: &State, v: &Show, f: &mut Frame, field: Rect) {
         ui::label(f, field, y + 1, Line::from(ui::bold(format!("魂 +{}", short(e.souls)), Color::Rgb(170, 200, 255))));
     }
     if let Some(b) = v.banners.first() {
-        let tone = ui::color(b.tone.map(|c| c * (b.left / 0.3).min(1.0)));
+        let tone = ui::color(b.tone.map(|c| c * kit::coarse((b.left / 0.3).min(1.0))));
         ui::label(f, field, y + 3, Line::from(vec![ui::bold(format!("【{}】", b.mark), tone), ui::bold(format!(" {}", b.text), TEXT)]));
     }
     if let Some(h) = s.haul.filter(|_| v.haul_age < 6.0) {
@@ -221,7 +221,7 @@ fn overlay(s: &State, v: &Show, f: &mut Frame, field: Rect) {
 fn build(s: &State, v: &Show, f: &mut Frame, area: Rect) {
     let mut line: Vec<Span> = vec![];
     for (c, card) in DECK.iter().enumerate().filter(|(c, _)| s.cards[*c] > 0) {
-        let tone = ui::color(mix(card.tone, kit::WHITE, v.took[c]));
+        let tone = ui::color(mix(card.tone, kit::WHITE, kit::coarse(v.took[c])));
         let level = if s.awake(c) { "★".to_string() } else { s.cards[c].to_string() };
         line.push(ui::bold(card.name, tone));
         line.push(ui::span(format!("{level} "), if s.awake(c) { GOLD } else { QUIET }));
@@ -229,7 +229,7 @@ fn build(s: &State, v: &Show, f: &mut Frame, area: Rect) {
     ui::text(f, area, Line::from(line), Alignment::Center);
 }
 
-fn hand(s: &State, v: &Show, f: &mut Frame, area: Rect, cs: &mut ClickState) {
+fn hand(s: &State, f: &mut Frame, area: Rect, cs: &mut ClickState) {
     let slots = ui::split(area, 3);
     if s.offer.is_empty() {
         for (i, r) in slots.into_iter().enumerate() {
@@ -245,8 +245,8 @@ fn hand(s: &State, v: &Show, f: &mut Frame, area: Rect, cs: &mut ClickState) {
         let Some(&c) = s.offer.get(i) else { continue };
         let card = &DECK[c];
         // 放っておくと取る札は、枠がだんだん明るくなる。
-        let urge = if i == soon { (s.offer_age / WAIT).min(1.0) } else { 0.0 };
-        let edge = ui::color(mix(card.tone.map(|x| x * 0.72), kit::WHITE, urge * (0.5 + 0.3 * (v.time * 8.0).sin())));
+        let urge = if i == soon { kit::coarse((s.offer_age / WAIT).min(1.0)) } else { 0.0 };
+        let edge = ui::color(mix(card.tone.map(|x| x * 0.72), kit::WHITE, urge * 0.75));
         let have = s.cards[c];
         let dots: String = (0..TOP).map(|k| if k < have { '●' } else if k == have { '◎' } else { '・' }).collect();
         let mate = PAIRS.iter().find(|p| have == 0 && ((p.0 == c && s.cards[p.1] > 0) || (p.1 == c && s.cards[p.0] > 0)));

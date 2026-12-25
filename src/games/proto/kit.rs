@@ -157,6 +157,19 @@ pub fn tiled(d: &mut DotField, tag: u32, side: i32, (ox, oy): (i32, i32), s: i32
     });
 }
 
+/// 札の色に使う明るさを4段に粗くする。
+///
+/// 文字セルは1つ変わるだけで画面全体が塗り直されるので、毎コマ少しずつ
+/// 変えると遅い端末で絵が止まる。
+pub fn coarse(v: f32) -> f32 {
+    (v * 4.0).ceil() / 4.0
+}
+
+/// 押せる札をゆっくり明滅させる、0か1。毎秒3回だけ変わる。
+pub fn blink(time: f32) -> f32 {
+    ((time * 3.0) as i32 % 2) as f32
+}
+
 pub fn hash(n: u32) -> f32 {
     crate::games::proto::jihan::art::hash(n)
 }

@@ -196,7 +196,7 @@ fn battle(s: &State, v: &Show, f: &mut Frame, field: Rect) {
 
 fn overlay(s: &State, v: &Show, f: &mut Frame, field: Rect) {
     if let Some(b) = v.banners.first() {
-        let tone = ui::color(b.tone.map(|c| c * (b.left / 0.4).min(1.0)));
+        let tone = ui::color(b.tone.map(|c| c * kit::coarse((b.left / 0.4).min(1.0))));
         let mut line = vec![ui::bold(format!("【{}】", b.mark), tone)];
         if !b.text.is_empty() {
             line.push(ui::bold(format!(" {}", b.text), TEXT));
@@ -217,7 +217,7 @@ fn arsenal(s: &State, v: &Show, f: &mut Frame, area: Rect, cs: &mut ClickState) 
             ui::button(f, r, cs, HOLD + k as u16, Color::Rgb(40, 42, 48), vec![Line::from(ui::span("？", FAINT))]);
             continue;
         };
-        let tone = ui::color(mix(RARITY[arm.rarity].2, [1.0; 3], v.lit[k as usize] * 0.6));
+        let tone = ui::color(mix(RARITY[arm.rarity].2, [1.0; 3], kit::coarse(v.lit[k as usize]) * 0.6));
         let held = s.held == k;
         let foes = if s.boss().is_some() { vec![land.boss] } else { land.foes.to_vec() };
         let fit = foes.iter().map(|&b| k.against(b)).sum::<f64>() / foes.len() as f64;
@@ -238,7 +238,7 @@ fn seals(s: &State, v: &Show, f: &mut Frame, area: Rect, cs: &mut ClickState) {
                 continue;
             }
             let worn = s.worn.contains(&m);
-            let tone: Rgb = mix(m.tone(), [1.0; 3], v.lit_mark[i] * 0.7);
+            let tone: Rgb = mix(m.tone(), [1.0; 3], kit::coarse(v.lit_mark[i]) * 0.7);
             let c = ui::color(if worn { tone } else { tone.map(|c| c * 0.42) });
             let level = if s.marks[i] > 1 { s.marks[i].to_string() } else { String::new() };
             ui::button(f, r, cs, WEAR + i as u16, if worn { c } else { Color::Rgb(44, 46, 54) }, vec![Line::from(vec![ui::bold(m.name(), c), Span::styled(level, Style::default().fg(QUIET))])]);
