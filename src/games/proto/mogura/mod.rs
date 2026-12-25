@@ -50,6 +50,7 @@ struct SaveData {
     /// 掘り当てた塊 (埋まっていた順番)。
     lumps: Vec<usize>,
     lamps: Vec<(i32, i32)>,
+    hurried: bool,
     clock: Clock,
 }
 
@@ -74,6 +75,7 @@ fn encode(s: &State, clock: Clock) -> Option<String> {
         bag: s.bag.clone(),
         relics: picked(s.relics.iter().copied()),
         lumps: picked(s.world.lumps.iter().map(|l| l.taken)),
+        hurried: s.hurried,
         lamps: s.lamps.iter().map(|&(x, y)| (tenth(x), tenth(y))).collect(),
         clock,
     })
@@ -87,7 +89,11 @@ fn decode(json: &str) -> Option<(State, Clock)> {
         .trail
         .iter()
         .enumerate()
-        .map(|(i, &(x, y, back))| Some(Node { x: x as f32 / 10.0, y: y as f32 / 10.0, parent: i.checked_sub(back as usize)?, fresh: false }))
+        // 親は必ず手前の点。自分を親に持つと、家までの道をたどれず止まらなくなる。
+        .map(|(i, &(x, y, back))| {
+            let parent = if i == 0 { 0 } else { i.checked_sub(back.max(1) as usize)? };
+            Some(Node { x: x as f32 / 10.0, y: y as f32 / 10.0, parent, fresh: false })
+        })
         .collect();
     s.nodes = nodes.filter(|n| !n.is_empty())?;
     for i in data.taken {
@@ -100,6 +106,7 @@ fn decode(json: &str) -> Option<(State, Clock)> {
         *s.relics.get_mut(i)? = true;
     }
     s.bag = data.bag.into_iter().filter(|&k| k < relics::COUNT).collect();
+    s.hurried = data.hurried;
     s.lamps = data.lamps.iter().map(|&(x, y)| (x as f32 / 10.0, y as f32 / 10.0)).collect();
     s.coins = data.coins.max(0.0);
     s.levels = data.levels.map(|l| l.min(16));
@@ -135,7 +142,7 @@ impl Proto for Mogura {
             }
         }
         self.state.step(touch);
-        if self.state.clock.is_multiple_of(600) {
+        if std::mem::take(&mut self.state.dirty) || self.state.clock.is_multiple_of(600) {
             self.save();
         }
     }
@@ -158,8 +165,7 @@ impl Proto for Mogura {
 
     fn key(&mut self, key: char) {
         match key {
-            ' ' if self.state.harvest.is_some() => self.act(COLLECT),
-            ' ' => self.act(CLIMB),
+            ' ' => self.act(COLLECT),
             '1'..='3' => self.act(BUY + key as u16 - '1' as u16),
             '8' | '9' => self.act(SKIP + key as u16 - '8' as u16),
             'j' => self.state.scroll(24.0),
@@ -204,6 +210,7 @@ mod tests {
     #[test]
     fn lamps_relics_and_the_mountain_survive_closing_the_page() {
         let mut s = State::on_mountain(5, 1);
+        s.hurried = true;
         s.lamps.push((30.0, 200.0));
         s.bag = vec![3, 7];
         s.relics[11] = true;
@@ -211,7 +218,17 @@ mod tests {
         s.refresh();
         let (back, _) = decode(&encode(&s, Clock::default()).unwrap()).unwrap();
         assert_eq!((back.mountain, &back.bag, back.relics, &back.lamps), (1, &s.bag, s.relics, &s.lamps));
-        assert!(back.world.lumps[2].taken);
+        assert!(back.world.lumps[2].taken && back.hurried);
         assert_eq!(back.world.lit, s.world.lit, "蛍で照らした所も戻る");
+    }
+
+    #[test]
+    fn a_save_whose_tunnel_points_at_itself_still_opens() {
+        let json = encode(&State::new(5), Clock::default()).unwrap().replace(",1]", ",0]");
+        assert!(json.contains(",0]"));
+        let (mut back, _) = decode(&json).unwrap();
+        for _ in 0..60 {
+            back.step(super::super::Touch::default());
+        }
     }
 }

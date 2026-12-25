@@ -23,12 +23,14 @@ pub fn render(s: &State, f: &mut Frame, area: Rect, cs: &mut ClickState) -> Opti
     let area = ui::centered(area, (W / 3) as u16);
     header(s, f, area);
     // ボタンを絵に重ねると指を取り合うので、出す時は絵のほうを縮める。
-    let gate = if s.can_climb() { 3 } else { 0 };
+    let gate = if s.can_climb() { 4 } else { 0 };
     let field = Rect::new(area.x, area.y + HEADER, area.width, area.height - HEADER - FOOTER - gate);
     compose(s, field).present(f, field);
     if gate > 0 {
         let at = Rect::new(area.x, field.y + field.height, area.width, gate);
-        ui::button(f, at, cs, CLIMB, GOOD, vec![Line::from(ui::bold("▲ 次の山へ", GOOD))]);
+        let (edge, ask) = if s.parting > 0 { (GOLD, "もう一度押すと出発") } else { (GOOD, "▲ 次の山へ") };
+        let keep = Line::from(vec![ui::span("棚 ○   ", TEXT), ui::span("◆ 道具 ×", QUIET)]);
+        ui::button(f, at, cs, CLIMB, edge, vec![Line::from(ui::bold(ask, edge)), keep]);
     }
     notices(s, f, field);
     let foot = Rect::new(area.x, field.y + field.height + gate, area.width, FOOTER);
@@ -97,9 +99,9 @@ fn notices(s: &State, f: &mut Frame, field: Rect) {
         ui::label(f, field, y, Line::from(ui::bold(sight.name(), ui::color(sight.color()))));
         ui::label(f, field, y + 1, Line::from(ui::bold("稼ぎ ×1.5", GOLD)));
     } else if let Some(eta) = s.eta().filter(|&t| t > 90.0) {
-        ui::label(f, field, field.height - 1, Line::from(ui::span(format!("掘り終わりまで {}", spell(eta)), QUIET)));
+        ui::label(f, field, field.height.saturating_sub(1), Line::from(ui::span(format!("掘り終わりまで {}", spell(eta)), QUIET)));
     } else if s.deepest() < 6 && !s.drawing() && s.routes.is_empty() {
-        ui::label(f, field, field.height - 3, Line::from(ui::bold("指で線を引く", TEXT)));
+        ui::label(f, field, field.height.saturating_sub(3), Line::from(ui::bold("指で線を引く", TEXT)));
     }
 }
 
@@ -221,11 +223,11 @@ fn compose(s: &State, area: Rect) -> DotField {
 fn crate_icon(s: &State, scene: &mut Scene) {
     let (x, y, w, h) = CRATE;
     let (x, y) = (x + scene.cx, y + scene.cy);
-    let full = !s.bag.is_empty();
+    let full = s.arrived() > 0;
     if full {
         let beat = 0.5 + 0.5 * (scene.time * 4.0).sin();
         scene.field.glow(x + w / 2.0 - scene.cx, y + h / 2.0 - scene.cy, 20.0, [1.0, 0.76, 0.40], 0.35 + 0.35 * beat);
-        for k in 0..s.bag.len().min(3) {
+        for k in 0..s.arrived().min(3) {
             scene.lump(x + 5.0 + k as f32 * 5.0, y + 5.0 - beat, 3.6);
         }
     }

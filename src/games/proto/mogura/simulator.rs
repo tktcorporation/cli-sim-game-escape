@@ -73,12 +73,14 @@ fn rub_all(s: &mut State) {
         let (left, top) = s.rub_corner();
         let (vw, vh) = s.view.get();
         for i in 0..400 {
+            if matches!(&s.desk, Some(Desk::Rub(r)) if r.out > 0) {
+                break;
+            }
             let (x, y) = (left + (i * 5 % RUB_W) as f32, top + (i * 5 / RUB_W * 9 % RUB_H) as f32);
             s.step(Touch { x: x / vw, y: y / vh, down: true, pressed: false, released: false });
         }
-        s.step(Touch { pressed: true, down: true, ..Touch::default() });
+        s.desk = None;
     }
-    s.desk = None;
 }
 
 fn climb_down(s: &mut State, days: u32) -> Vec<Visit> {
@@ -178,6 +180,7 @@ fn the_next_mountain_keeps_the_shelf_and_goes_faster() {
     let first = climb_down(&mut s, 14).last().unwrap().hours;
     wait(&mut s, 10);
     let shelf = s.relics;
+    assert!(!s.climb(), "一度目は確かめるだけ");
     assert!(s.climb());
     assert_eq!((s.mountain, s.relics, s.coins), (1, shelf, 0.0));
     let second = climb_down(&mut s, 14).last().unwrap().hours;
@@ -260,4 +263,32 @@ fn rubbing_brings_out_the_relic_and_an_empty_bag_opens_the_shelf() {
     assert!(s.relics[5] && s.bag.is_empty());
     s.open_desk();
     assert!(matches!(s.desk, Some(Desk::Shelf)));
+}
+
+#[test]
+fn closing_the_reveal_never_pays_for_the_same_lump_twice() {
+    let mut s = State::new(3);
+    s.bag = vec![5];
+    rub_all(&mut s);
+    let coins = s.coins;
+    assert!(s.bag.is_empty() && s.dirty);
+    s.open_desk();
+    assert!(matches!(s.desk, Some(Desk::Shelf)));
+    assert_eq!(s.coins, coins);
+}
+
+#[test]
+fn work_goes_on_while_the_harvest_waits_to_be_collected() {
+    let mut s = State::new(11);
+    draw(&mut s);
+    s.leave(60.0);
+    wait(&mut s, 8);
+    assert!(s.replay().is_none());
+    let (coins, dug) = (s.coins, s.nodes.len());
+    let waiting = s.harvest.clone().unwrap();
+    draw(&mut s);
+    wait(&mut s, 60);
+    assert!(s.coins > coins && s.nodes.len() > dug);
+    assert!(s.replay().is_none(), "後から掘った分で早回しが戻らない");
+    assert_eq!(s.harvest.as_ref().unwrap().coins, waiting.coins);
 }

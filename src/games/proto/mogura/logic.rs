@@ -48,6 +48,8 @@ const HEAVE_NODES: usize = 4;
 const REACH_FLY: f32 = 14.0;
 pub const FLARE: f32 = 46.0;
 const FLY_LIFE: u32 = 660;
+/// 「次の山へ」の確かめを待つ長さ。
+const PARTING_STEPS: u32 = 300;
 /// 留守の掘り進みを見せ終えるまでの、おおよその長さ。
 const REPLAY_STEPS: f32 = 200.0;
 /// 触らなくなってから、掘っている所を映しに行くまで。
@@ -138,6 +140,8 @@ pub struct Harvest {
     pub sights: Vec<Sight>,
     pub lumps: usize,
     from: usize,
+    /// 早回しで見せる範囲の終わり。
+    to: usize,
     seen: f32,
     pause: u32,
     /// まだ見せていない名所。
@@ -210,6 +214,10 @@ pub struct State {
     pub lamps: Vec<(f32, f32)>,
     /// もぐらを急かしたことがあるか。まだなら、押す所を指で見せる。
     pub hurried: bool,
+    /// すぐ保存したい出来事があった。線を引いてそのまま閉じても失わないため。
+    pub dirty: bool,
+    /// 「次の山へ」を一度押した後、確かめを待つ残りのステップ数。
+    pub parting: u32,
     /// 一掘りの揺れの残り。
     pub thump: u32,
     next_fly: u32,
@@ -220,7 +228,7 @@ pub struct State {
     pub camera: (f32, f32),
     pub view: Cell<(f32, f32)>,
     pub clock: u32,
-    /// 留守の計算と読み込みの間は音を鳴らさない。
+    /// 留守の計算の間は音を鳴らさない。
     quiet: bool,
     hand: Hand,
     hands_off: u32,
@@ -242,6 +250,8 @@ impl State {
             fly: None,
             lamps: Vec::new(),
             hurried: false,
+            dirty: false,
+            parting: 0,
             thump: 0,
             next_fly: 420,
             rng: Rng::new(seed ^ 0x5EED),
@@ -313,7 +323,10 @@ impl State {
 
     /// 画面に見せてよい道の点の数。留守の道は早回しが追いつくまで隠す。
     pub fn shown(&self) -> usize {
-        self.harvest.as_ref().map_or(self.nodes.len(), |h| (h.from + h.seen as usize).min(self.nodes.len()))
+        match &self.harvest {
+            Some(h) if self.replay().is_some() => h.from + h.seen as usize,
+            _ => self.nodes.len(),
+        }
     }
 
     pub fn shows(&self, sight: Sight) -> bool {
@@ -323,7 +336,7 @@ impl State {
     /// 留守の道を見せている途中なら、その進み具合 (0..1)。
     pub fn replay(&self) -> Option<f32> {
         let h = self.harvest.as_ref()?;
-        let total = self.nodes.len() - h.from;
+        let total = h.to - h.from;
         (h.seen < total as f32).then(|| h.seen / total as f32)
     }
 
@@ -648,6 +661,7 @@ impl State {
         if h.from == 0 {
             h.from = before;
         }
+        h.to = self.nodes.len();
         (h.seen, h.pause, h.hidden) = (0.0, 40, h.sights.clone());
         self.harvest = Some(h);
         self.fly = None;
@@ -658,10 +672,9 @@ impl State {
 
     /// 留守の道を1ステップぶん先まで見せる。名所に着いたら少し立ち止まる。
     fn play_back(&mut self) {
-        let len = self.nodes.len();
         let Some(h) = &mut self.harvest else { return };
-        let from = h.from;
-        if h.seen >= (len - from) as f32 {
+        let (from, to) = (h.from, h.to);
+        if h.seen >= (to - from) as f32 {
             return;
         }
         if h.pause > 0 {
@@ -669,10 +682,9 @@ impl State {
             return;
         }
         let was = from + h.seen as usize;
-        h.seen += ((len - from) as f32 / REPLAY_STEPS).max(0.25);
-        let now = self.shown();
+        h.seen += ((to - from) as f32 / REPLAY_STEPS).max(0.25);
+        let now = (from + h.seen as usize).min(to);
         for i in was..now {
-            let i = (i + 1).min(len - 1);
             self.open_node(i);
             let (x, y) = (self.nodes[i].x, self.nodes[i].y);
             self.scatter(x, y, 2);
@@ -749,13 +761,15 @@ impl State {
         } else {
             self.handle(touch);
         }
-        if self.harvest.is_none() {
+        // 早回しの間だけ手を止める。見せ終えたら、受け取る前でも働き続ける。
+        if self.replay().is_some() {
+            self.play_back();
+        } else {
             self.coins += self.work(STEP);
             self.wander();
-        } else {
-            self.play_back();
         }
         self.thump = self.thump.saturating_sub(1);
+        self.parting = self.parting.saturating_sub(1);
         self.animate();
         self.aim_camera();
     }
@@ -800,6 +814,7 @@ impl State {
         self.coins += (self.income() * 60.0).max(10.0);
         self.burst(x, y, [0.80, 1.0, 0.46], 40);
         self.say(sound::LEVEL_UP);
+        self.dirty = true;
     }
 
     // ── 急かす ────────────────────────────────────────────
@@ -818,9 +833,15 @@ impl State {
 
     // ── 掘り出し物 ────────────────────────────────────────
 
+    /// 手元に届いた塊の数。早回しの途中では、まだ見せていない塊を数えない。
+    pub fn arrived(&self) -> usize {
+        let unseen = self.replay().and(self.harvest.as_ref()).map_or(0, |h| h.lumps);
+        self.bag.len().saturating_sub(unseen)
+    }
+
     /// 塊があればこすり始め、無ければ棚を開く。
     pub fn open_desk(&mut self) {
-        self.desk = Some(match self.bag.first() {
+        self.desk = Some(match self.bag.first().filter(|_| self.arrived() > 0) {
             Some(&kind) => {
                 let mut dirt = vec![false; RUB_W * RUB_H];
                 let (cx, cy) = (RUB_W as f32 / 2.0, RUB_H as f32 / 2.0);
@@ -858,7 +879,6 @@ impl State {
         if rub.out > 0 {
             rub.out += 1;
             if rub.out > 45 && touch.pressed {
-                self.bag.remove(0);
                 self.open_desk();
             }
             return;
@@ -869,7 +889,7 @@ impl State {
         let (x, y) = (touch.x * vw - left, touch.y * vh - top);
         let outside = x < -6.0 || y < -6.0 || x > RUB_W as f32 + 6.0 || y > RUB_H as f32 + 6.0;
         if touch.pressed && outside {
-            // 続きはまた今度。塊は箱に残る。
+            // 塊は箱に残り、次に開いた時は最初からこすり直す。
             self.desk = None;
             return;
         }
@@ -889,6 +909,9 @@ impl State {
             rub.dirt.fill(false);
             rub.out = 1;
             self.relics[rub.kind] = true;
+            // 渡した時点で箱から出す。見せている途中で閉じても、二重に渡さない。
+            self.bag.remove(0);
+            self.dirty = true;
             // もう持っている物は、10分ぶんの稼ぎに替わる。
             if !rub.first {
                 self.coins += self.income() * 600.0;
@@ -918,14 +941,20 @@ impl State {
         self.next_sight().is_none() && self.harvest.is_none() && self.reveal.is_none() && self.desk.is_none()
     }
 
-    /// 掘り出し物だけを持って、次の山へ移る。
+    /// 掘り出し物だけを持って、次の山へ移る。稼ぎと道具を手放すので、二度押して決める。
     pub fn climb(&mut self) -> bool {
         if !self.can_climb() {
+            return false;
+        }
+        if self.parting == 0 {
+            self.parting = PARTING_STEPS;
+            self.say(sound::SELECT);
             return false;
         }
         let mut next = Self::on_mountain(self.rng.roll(), self.mountain + 1);
         next.relics = self.relics;
         next.bag = std::mem::take(&mut self.bag);
+        next.hurried = self.hurried;
         next.view = self.view.clone();
         *self = next;
         sound::play(sound::FLOOR_CLEAR);
@@ -984,6 +1013,7 @@ impl State {
         }
         if touch.released {
             if let Hand::Draw(r) = self.hand {
+                self.dirty = true;
                 self.hand = Hand::Idle;
                 if self.routes.get(r).is_some_and(|r| r.ahead.is_empty()) {
                     self.drop_route(r);
@@ -995,6 +1025,7 @@ impl State {
 
     /// 掘っているもぐらに触れたなら、その線の番号。線の先のほうが近ければ引くのを優先する。
     fn urged(&self, x: f32, y: f32) -> Option<usize> {
+        self.replay().is_none().then_some(())?;
         self.routes.iter().position(|r| {
             let mole = &self.nodes[r.from];
             let d = (mole.x - x).hypot(mole.y - y);
@@ -1096,7 +1127,8 @@ impl State {
             if let Some(&s) = met {
                 return Some(self.world.sights[s as usize]);
             }
-            let shown = &self.nodes[h.from.min(self.nodes.len() - 1)..self.shown().max(h.from + 1).min(self.nodes.len())];
+            let end = if self.replay().is_some() { self.shown() } else { h.to };
+            let shown = &self.nodes[h.from.min(self.nodes.len() - 1)..end.max(h.from + 1).min(self.nodes.len())];
             return shown.iter().max_by(|a, b| a.y.total_cmp(&b.y)).map(|n| (n.x, n.y));
         }
         let node = self.routes.last().map(|r| r.from)?;

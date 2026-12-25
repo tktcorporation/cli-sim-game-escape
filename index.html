@@ -866,6 +866,8 @@
           e.stopImmediatePropagation();
           return;
         }
+        // 指が離れた知らせは、行が作り直されると届かないことがある。
+        releasePointer();
         pointerTouchId = null;
         var t = e.changedTouches[0];
         if (!isPointInRect(window.dotPointerRect, t.clientX, t.clientY)) return;
@@ -889,6 +891,14 @@
           e.preventDefault();
           e.stopImmediatePropagation();
         }, { passive: false });
+      });
+      // 画面の大きさが変わると行 (<pre>) が作り直され、押していた指を見失う。
+      ['resize', 'blur'].forEach(function(name) {
+        window.addEventListener(name, function() {
+          pointerTouchId = null;
+          pointerMouse = false;
+          releasePointer();
+        });
       });
       document.addEventListener('mousedown', function(e) {
         if (!e.isTrusted || e.button !== 0) return;
