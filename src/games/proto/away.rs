@@ -64,6 +64,8 @@ pub fn spell(secs: f64) -> String {
 /// 桁の大きい数を短く読ませる。
 pub fn short(n: f64) -> String {
     match n {
+        n if n >= 1e20 => format!("{:.1}垓", n / 1e20),
+        n if n >= 1e16 => format!("{:.1}京", n / 1e16),
         n if n >= 1e12 => format!("{:.1}兆", n / 1e12),
         n if n >= 1e8 => format!("{:.1}億", n / 1e8),
         n if n >= 1e5 => format!("{:.0}万", n / 1e4),
