@@ -73,7 +73,7 @@ type MenuEntry = (char, &'static str, &'static str, u16, char, Color);
 /// 先頭の digit は数字キーによるショートカット (dispatch_event 参照) を
 /// 常時可視化する — 存在を知らないと使われない機能だったため。
 const MENU_ENTRIES: &[MenuEntry] = &[
-    ('0', "試作", "自販機の塔 / 深淵潜行 / ほか7本", MENU_SELECT_PROTO, '▶', theme::accent(&GameChoice::Proto)),
+    ('0', "試作", "戦う放置 3本 / ほか 9本", MENU_SELECT_PROTO, '▶', theme::accent(&GameChoice::Proto)),
     ('1', "Cookie Factory", "クッキーをクリックして増やす放置ゲーム", MENU_SELECT_COOKIE, '▶', theme::accent(&GameChoice::Cookie)),
     ('2', "深淵潜行 (Abyss Idle)", "自動戦闘で深層を目指す放置型ローグダンジョン", MENU_SELECT_ABYSS, '▶', theme::accent(&GameChoice::Abyss)),
     ('3', "Idle Metropolis", "AIが街を建てるのを眺める放置シティビルダー", MENU_SELECT_METROPOLIS, '▶', theme::accent(&GameChoice::Metropolis)),

@@ -94,14 +94,28 @@ impl DotField {
     pub fn glow(&mut self, cx: f32, cy: f32, radius: f32, color: Rgb, strength: f32) {
         let reach = radius.ceil() as i32;
         let (ix, iy) = (cx.round() as i32, cy.round() as i32);
-        for y in iy - reach..=iy + reach {
-            for x in ix - reach..=ix + reach {
-                let d = ((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2)).sqrt() / radius;
-                if d < 1.0 {
-                    self.add(x, y, color, strength * (1.0 - d).powi(2));
+        let (x0, x1) = ((ix - reach).max(0), (ix + reach + 1).min(self.width as i32));
+        let (y0, y1) = ((iy - reach).max(0), (iy + reach + 1).min(self.height as i32));
+        if x0 >= x1 {
+            return;
+        }
+        let edge = radius * radius;
+        for y in y0..y1 {
+            let dy = (y as f32 - cy).powi(2);
+            let row = y as usize * self.width;
+            for (x, dot) in (x0..x1).zip(&mut self.dots[row + x0 as usize..row + x1 as usize]) {
+                let d2 = (x as f32 - cx).powi(2) + dy;
+                if d2 < edge {
+                    let k = strength * (1.0 - d2.sqrt() / radius).powi(2);
+                    dot.iter_mut().zip(color).for_each(|(v, c)| *v += c * k);
                 }
             }
         }
+    }
+
+    /// 横1列をまとめて書く。毎フレーム全面を塗る下地に使う。
+    pub fn row_mut(&mut self, y: usize) -> &mut [Rgb] {
+        &mut self.dots[y * self.width..(y + 1) * self.width]
     }
 
     /// 面全体を暗くする。前面に選択肢を出す間、背景へ下がらせる。
