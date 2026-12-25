@@ -397,9 +397,10 @@ impl State {
         SHELF[item].gain as u64 * PAY_GROWTH.pow(self.town.min(12))
     }
 
-    /// 1つの台に補充が来る間隔 (秒)。
+    /// 1つの台に補充が来る間隔 (秒)。軽トラは空の台へ寄らないので、缶のある台だけを数える。
     pub fn round(&self) -> f32 {
-        LEG * (self.owned() as f32 / self.trucks.len() as f32).max(1.0)
+        let stops = self.machines.iter().flatten().filter(|m| !m.empty()).count();
+        LEG * (stops as f32 / self.trucks.len() as f32).max(1.0)
     }
 
     // ── 店を回す ──────────────────────────────────────────
@@ -955,6 +956,18 @@ mod tests {
         assert!((seen.time - gone.time).abs() < 0.5);
         let (a, b) = (seen.machines[0].as_ref().unwrap(), gone.machines[0].as_ref().unwrap());
         assert!((a.stale[0] - b.stale[0]).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_machine_with_nothing_on_its_shelves_does_not_slow_the_others() {
+        let earn = |machines: usize| {
+            let mut s = State::new(11);
+            assert!(s.put(0, 0, 0));
+            (1..machines).for_each(|p| s.machines[p] = Some(Machine::default()));
+            s.away(2.0 * 3_600.0);
+            s.money
+        };
+        assert_eq!(earn(PLACES), earn(1), "軽トラは空の台へ寄らない");
     }
 
     #[test]
