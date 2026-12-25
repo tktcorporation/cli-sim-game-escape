@@ -17,7 +17,7 @@ struct Body {
     seed: u32,
     /// 芯に残っている割合。
     core: f64,
-    /// 点ごとの残り (16進で `DIGITS` 桁、0 は欠けた点)。削り始めていない星は空。
+    /// 点ごとの残りの割合 (f32 のビットを16進で `DIGITS` 桁、0 は欠けた点)。削り始めていない星は空。
     left: String,
 }
 
@@ -42,15 +42,14 @@ struct Save {
     clock: Clock,
 }
 
-/// 傷の細かさ。粗いと、1回の訪問で付いた浅い傷が丸めで消え、硬い星が割れなくなる。
-const DIGITS: usize = 4;
-const FULL: u32 = 0xFFFF;
+/// 1点の桁数。丸めずに残す。丸めると、1回の訪問で付いた浅い傷が消え、硬い星が割れなくなる。
+const DIGITS: usize = 8;
 
 fn pack(p: &Planet, dug: bool) -> Body {
     let rest = |i: usize| match p.dots[i] {
         Dot::Empty => 0,
-        // 切り捨てて、どんなに浅い傷も残す。残っている点は、欠けた点に化けさせない。
-        _ => ((p.hp[i] / p.of.toughness(p.dots[i]) * FULL as f32) as u32).clamp(1, FULL),
+        // 残っている点は、欠けた点に化けさせない。
+        _ => (p.hp[i] / p.of.toughness(p.dots[i])).clamp(f32::MIN_POSITIVE, 1.0).to_bits(),
     };
     let left = if dug { (0..p.dots.len()).map(|i| format!("{:0DIGITS$x}", rest(i))).collect() } else { String::new() };
     Body { kind: p.of.kind as usize, size: p.of.size, tier: p.of.tier, seed: p.of.seed, core: p.core / p.core_max, left }
@@ -62,13 +61,14 @@ fn unpack(b: &Body) -> Option<Planet> {
         return None;
     }
     let mut p = Planet::new(Seed { kind, size: b.size, tier: b.tier, seed: b.seed });
-    p.core = p.core_max * if b.core.is_finite() { b.core.clamp(0.0001, 1.0) } else { 1.0 };
-    let rest = b.left.as_bytes().chunks(DIGITS).map(|c| std::str::from_utf8(c).ok().and_then(|c| u32::from_str_radix(c, 16).ok()).unwrap_or(FULL));
+    p.core = p.core_max * if b.core.is_finite() { b.core.clamp(f64::MIN_POSITIVE, 1.0) } else { 1.0 };
+    let rest = b.left.as_bytes().chunks(DIGITS).map(|c| std::str::from_utf8(c).ok().and_then(|c| u32::from_str_radix(c, 16).ok()).map_or(1.0, f32::from_bits));
     for (i, v) in rest.enumerate().take(p.dots.len()) {
         match p.dots[i] {
             Dot::Empty | Dot::Core => {}
-            _ if v == 0 => p.dots[i] = Dot::Empty,
-            _ => p.hp[i] *= v as f32 / FULL as f32,
+            _ if v == 0.0 => p.dots[i] = Dot::Empty,
+            // 壊れた値は無傷とみなす。
+            _ => p.hp[i] *= if v > 0.0 && v <= 1.0 { v } else { 1.0 },
         }
     }
     Some(p)
@@ -153,6 +153,19 @@ mod tests {
             let (open, closed) = (minutes(false, tier, guns, power), minutes(true, tier, guns, power));
             assert!(closed < open * 1.1, "硬さ{tier}: 開いたまま{open}分 / 毎回閉じる{closed}分");
         }
+    }
+
+    /// あとひと息の星が、開き直すたびに少し戻って、いつまでも残ることがない。
+    #[test]
+    fn the_last_sliver_of_health_survives_a_reload() {
+        let mut s = State::new(9);
+        s.planet = Planet::new(Seed { tier: 100, ..s.next[2].of });
+        s.planet.core = s.planet.core_max * 1e-9;
+        let i = s.planet.dots.iter().position(|&d| d == Dot::Crust).unwrap();
+        s.planet.hp[i] *= 1e-9;
+        let (back, _) = decode(&encode(&s, Clock::default()).unwrap()).unwrap();
+        assert!((back.planet.core / s.planet.core - 1.0).abs() < 1e-6);
+        assert!((back.planet.hp[i] / s.planet.hp[i] - 1.0).abs() < 1e-5);
     }
 
     #[test]
