@@ -17,7 +17,7 @@ struct Body {
     seed: u32,
     /// 芯に残っている割合。
     core: f64,
-    /// 点ごとの残り (16進で1桁、0 は欠けた点)。削り始めていない星は空。
+    /// 点ごとの残り (16進で `DIGITS` 桁、0 は欠けた点)。削り始めていない星は空。
     left: String,
 }
 
@@ -42,16 +42,17 @@ struct Save {
     clock: Clock,
 }
 
-/// 傷の細かさ。
-const FULL: u32 = 15;
+/// 傷の細かさ。粗いと、1回の訪問で付いた浅い傷が丸めで消え、硬い星が割れなくなる。
+const DIGITS: usize = 4;
+const FULL: u32 = 0xFFFF;
 
 fn pack(p: &Planet, dug: bool) -> Body {
-    let digit = |i: usize| match p.dots[i] {
+    let rest = |i: usize| match p.dots[i] {
         Dot::Empty => 0,
-        // 残っている点が、欠けた点に化けないようにする。
-        _ => ((p.hp[i] / p.of.toughness(p.dots[i]) * FULL as f32).round() as u32).clamp(1, FULL),
+        // 切り捨てて、どんなに浅い傷も残す。残っている点は、欠けた点に化けさせない。
+        _ => ((p.hp[i] / p.of.toughness(p.dots[i]) * FULL as f32) as u32).clamp(1, FULL),
     };
-    let left = if dug { (0..p.dots.len()).filter_map(|i| char::from_digit(digit(i), 16)).collect() } else { String::new() };
+    let left = if dug { (0..p.dots.len()).map(|i| format!("{:0DIGITS$x}", rest(i))).collect() } else { String::new() };
     Body { kind: p.of.kind as usize, size: p.of.size, tier: p.of.tier, seed: p.of.seed, core: p.core / p.core_max, left }
 }
 
@@ -62,7 +63,8 @@ fn unpack(b: &Body) -> Option<Planet> {
     }
     let mut p = Planet::new(Seed { kind, size: b.size, tier: b.tier, seed: b.seed });
     p.core = p.core_max * if b.core.is_finite() { b.core.clamp(0.0001, 1.0) } else { 1.0 };
-    for (i, v) in b.left.chars().map(|c| c.to_digit(16).unwrap_or(FULL)).enumerate().take(p.dots.len()) {
+    let rest = b.left.as_bytes().chunks(DIGITS).map(|c| std::str::from_utf8(c).ok().and_then(|c| u32::from_str_radix(c, 16).ok()).unwrap_or(FULL));
+    for (i, v) in rest.enumerate().take(p.dots.len()) {
         match p.dots[i] {
             Dot::Empty | Dot::Core => {}
             _ if v == 0 => p.dots[i] = Dot::Empty,
@@ -130,14 +132,15 @@ mod tests {
     }
 
     /// 留守のたびに開き直しても、ずっと開いていた時と同じように割れる。
+    /// 1分では点の30分の1も削れない硬い星でも、傷が積もっていく。
     #[test]
     fn a_big_planet_still_breaks_when_every_absence_ends_in_a_reload() {
-        let minutes = |reload: bool| {
+        let minutes = |reload: bool, tier: u32, guns: usize, power: u32| {
             let mut s = State::new(9);
-            (s.guns, s.power, s.picked) = (vec![Gun::Bomb; 3], 6, 2);
-            s.planet = s.next[2].clone();
+            (s.guns, s.power, s.picked) = (vec![Gun::Bomb; guns], power, 2);
+            s.planet = Planet::new(Seed { tier, ..s.next[2].of });
             let mut visits = 0;
-            while s.stars.is_empty() && visits < 400 {
+            while s.stars.is_empty() && visits < 1_500 {
                 s.away(60.0);
                 if reload {
                     s = decode(&encode(&s, Clock::default()).unwrap()).unwrap().0;
@@ -146,8 +149,10 @@ mod tests {
             }
             visits as f32
         };
-        let (open, closed) = (minutes(false), minutes(true));
-        assert!(closed < open * 1.35, "開いたまま{open}分 / 毎回閉じる{closed}分");
+        for (tier, guns, power) in [(0, 3, 6), (40, 8, 27)] {
+            let (open, closed) = (minutes(false, tier, guns, power), minutes(true, tier, guns, power));
+            assert!(closed < open * 1.1, "硬さ{tier}: 開いたまま{open}分 / 毎回閉じる{closed}分");
+        }
     }
 
     #[test]
