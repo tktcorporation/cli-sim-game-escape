@@ -412,7 +412,6 @@ pub fn omen(b: &mut Brush, x: f32, y: f32, sky: Sky, sure: f32, time: f32) {
 // ── 町並み ────────────────────────────────────────────
 
 /// 場所の遠景。範囲に合わせて伸び縮みするので、町の小窓と大きな画面で同じ絵になる。
-/// 戻り値は地面の高さ。
 pub fn street(b: &mut Brush, place: usize, t: f32, time: f32, ground: f32) {
     let (l, top, r, bottom) = b.clip;
     let (x0, w, h) = (l as f32, (r - l) as f32, ground - top as f32);

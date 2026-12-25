@@ -27,6 +27,8 @@ pub const COLLECT: u16 = 10;
 pub const CLIMB: u16 = 11;
 
 const SAVE_KEY: &str = "mogura_save_v1";
+/// これより短い途切れは留守とみなさない (秒)。
+const MIN_GAP: f64 = 20.0;
 
 #[cfg(target_arch = "wasm32")]
 pub fn delete_save() {
@@ -53,7 +55,7 @@ impl MoguraGame {
 
     fn step(&mut self, touch: Touch) {
         if self.state.clock.is_multiple_of(SECOND) {
-            if let Some(gap) = self.clock.gap() {
+            if let Some(gap) = self.clock.gap(MIN_GAP) {
                 self.state.leave(gap);
                 self.save();
             }

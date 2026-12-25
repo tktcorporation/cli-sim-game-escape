@@ -469,8 +469,11 @@ impl State {
                 m.wear(span);
                 m.love += trade.happy;
                 *by += trade.earned as u64;
-                m.handed = [false; SLOTS];
-                m.walkers.clear();
+                // 目を離しただけなら、通りの客はそのまま歩き続ける。
+                if secs >= HAUL_FROM {
+                    m.handed = [false; SLOTS];
+                    m.walkers.clear();
+                }
                 m.rest -= span as f32;
                 let mut order: Vec<usize> = (0..GOODS).filter(|&k| trade.missed[k] > 0.0).collect();
                 order.sort_by(|&a, &b| trade.missed[b].total_cmp(&trade.missed[a]));
@@ -486,8 +489,8 @@ impl State {
         }
         self.money = self.money.saturating_add(haul.total());
         self.warm_up();
-        self.haul = (secs >= HAUL_FROM && haul.total() > 0).then_some(haul);
-        if self.haul.is_some() {
+        if secs >= HAUL_FROM && haul.total() > 0 {
+            self.haul = Some(haul);
             self.go(if self.owned() > 1 { View::Town } else { self.view });
         }
     }
@@ -759,7 +762,7 @@ impl State {
         }
         let over = |x: f32, y: f32| slot_under(view, x, y);
         if touch.pressed {
-            if let Some(item) = (0..GOODS).find(|&i| near(tray_at(view, i), x, y, 8.2, tray_height(view.1) * 0.24)) {
+            if let Some(item) = (0..GOODS).find(|&i| near(tray_at(view, i), x, y, (view.0 / 12.0).min(8.2), tray_height(view.1) * 0.24)) {
                 self.chosen = Some(item);
                 if self.known[item] {
                     self.held = Some(Held { item, x, y, start: (x, y), moved: false });

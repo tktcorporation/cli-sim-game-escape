@@ -32,10 +32,15 @@ pub const BUY_HERE: u16 = 5;
 pub const MOVE_ON: u16 = 6;
 
 const SAVE_KEY: &str = "jihan_save_v1";
+/// これより短い途切れは留守とみなさない (秒)。店は閉まらないので、タブを
+/// 少し離れただけのぶんも売る。
+const MIN_GAP: f64 = 3.0;
 /// 町をゆずるボタンを、押し直しとして受け付ける長さ (ステップ)。
 const ARMED: u32 = 4 * SECOND;
 /// 1度目の押しがそのまま2度目に数えられないよう、受け付けを待つ長さ。
 const ARMING: u32 = 40;
+/// 画面が替わった直後、同じ指の2度押しで別の物を買わないための間。
+const SETTLE: u32 = 30;
 
 #[cfg(target_arch = "wasm32")]
 pub fn delete_save() {
@@ -46,6 +51,8 @@ pub struct JihanGame {
     state: State,
     clock: Clock,
     stepper: Stepper,
+    /// ボタンで画面が替わった時刻 (`State::clock`)。
+    turned: Option<u32>,
 }
 
 impl Default for JihanGame {
@@ -57,14 +64,14 @@ impl Default for JihanGame {
 impl JihanGame {
     pub fn new() -> Self {
         let (state, clock) = store::load(SAVE_KEY, codec::decode).unwrap_or_else(|| (State::new(kit::seed()), Clock::default()));
-        let mut game = Self { state, clock, stepper: Stepper::default() };
+        let mut game = Self { state, clock, stepper: Stepper::default(), turned: None };
         game.catch_up();
         game
     }
 
     /// 閉じていた間や、裏に回っていた間の店を回す。
     fn catch_up(&mut self) {
-        if let Some(gap) = self.clock.gap() {
+        if let Some(gap) = self.clock.gap(MIN_GAP) {
             self.state.away(gap);
             self.save();
         }
@@ -101,6 +108,11 @@ impl JihanGame {
     }
 
     fn act(&mut self, action_id: u16) {
+        let settling = self.turned.is_some_and(|t| self.state.clock.wrapping_sub(t) < SETTLE);
+        if settling && matches!(action_id, BUY_GOOD | BUY_SITE | BUY_TRUCK | BUY_HERE | MOVE_ON) {
+            return;
+        }
+        let view = self.state.view;
         let [good, site, truck] = self.state.next_buys();
         let done = match action_id {
             TO_TOWN => {
@@ -117,6 +129,9 @@ impl JihanGame {
             MOVE_ON => self.move_on().then_some(sound::SELECT),
             _ => return,
         };
+        if self.state.view != view {
+            self.turned = Some(self.state.clock);
+        }
         sound::play(done.unwrap_or(sound::ERROR));
         self.save();
     }
@@ -124,12 +139,14 @@ impl JihanGame {
     fn key(&mut self, key: char) -> bool {
         let town = self.state.view == View::Town;
         self.act(match key {
-            '1' if town && self.state.complete() => MOVE_ON,
+            // 町をゆずる2度目は別の鍵にする。押しっぱなしでは進まない。
+            '1' if town && self.state.complete() && self.state.leaving == 0 => MOVE_ON,
+            '2' if town && self.state.leaving > 0 => MOVE_ON,
             '1' if town => BUY_GOOD,
             '2' if town => BUY_SITE,
             '3' if town => BUY_TRUCK,
-            '1' => TO_TOWN,
-            '2' => BUY_HERE,
+            '0' => TO_TOWN,
+            '1' => BUY_HERE,
             _ => return false,
         });
         true
@@ -239,6 +256,37 @@ mod tests {
         run(&mut game, 60);
         game.act(MOVE_ON);
         assert_eq!((game.state.town, game.state.owned()), (1, 1));
+    }
+
+    #[test]
+    fn holding_a_key_never_gives_the_town_away() {
+        let mut game = finished();
+        game.state.go(View::Town);
+        for _ in 0..600 {
+            game.key('1');
+            game.step(Touch::default());
+        }
+        assert_eq!(game.state.town, 0);
+        run(&mut game, 300);
+        assert_eq!(game.state.leaving, 0, "ほうっておくと構えは解ける");
+        game.key('1');
+        run(&mut game, 60);
+        game.key('2');
+        assert_eq!(game.state.town, 1);
+    }
+
+    #[test]
+    fn a_double_tap_across_screens_buys_nothing() {
+        let mut game = JihanGame::new();
+        game.state.money = u64::MAX / 2;
+        let known = game.state.known;
+        game.act(TO_TOWN);
+        game.act(BUY_GOOD);
+        assert_eq!(game.state.known, known);
+        run(&mut game, 40);
+        game.act(BUY_SITE);
+        game.act(BUY_HERE);
+        assert_eq!((game.state.known, game.state.owned()), (known, 2));
     }
 
     #[test]

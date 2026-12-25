@@ -10,6 +10,7 @@ use crate::games::kit::away::Clock;
 const MAX_TIME: f64 = 1e9;
 const MAX_MONEY: u64 = 1_000_000_000_000_000_000;
 const MAX_TOWN: u32 = 999;
+const MAX_LOVE: f32 = 1e12;
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -65,7 +66,7 @@ pub fn decode(json: &str) -> Option<(State, Clock)> {
     for (i, kept) in data.machines.into_iter().enumerate().take(PLACES) {
         let Some(kept) = kept else { continue };
         let mut m = Machine::default();
-        m.love = kept.love.max(0.0);
+        m.love = kept.love.clamp(0.0, MAX_LOVE);
         for (slot, (item, left)) in m.slots.iter_mut().zip(kept.slots) {
             if item < GOODS {
                 *slot = Slot { item: Some(item), left: left.min(MAX_DEPTH) };
@@ -112,12 +113,13 @@ mod tests {
     fn a_broken_save_neither_hangs_nor_panics() {
         for json in [
             r#"{"time":1e300,"money":18446744073709551615,"town":4294967295,"trucks":99}"#,
-            r#"{"time":-5,"machines":[{"slots":[[99,99]],"love":-1,"wishes":[[9,99]],"stale":[1e30],"rest":-3}],"known":[true]}"#,
+            r#"{"time":-5,"machines":[{"slots":[[99,99]],"love":1e300,"wishes":[[9,99]],"stale":[1e30],"rest":-3}],"known":[true]}"#,
             "{}",
         ] {
             let (mut s, _) = decode(json).unwrap();
             s.away(3_600.0);
             s.step(Touch::default());
+            assert!(decode(&encode(&s, Clock::default()).unwrap()).is_some(), "保存し直しても読める");
         }
         assert!(decode("ぼろぼろ").is_none());
     }

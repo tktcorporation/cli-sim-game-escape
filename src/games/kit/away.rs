@@ -2,8 +2,6 @@
 
 use serde::{Deserialize, Serialize};
 
-/// これより短い途切れは留守とみなさない (処理落ちやタブの一瞬の切り替え)。
-const MIN_GAP: f64 = 20.0;
 pub const HOUR: f64 = 3600.0;
 const DAY: f64 = 24.0 * HOUR;
 
@@ -12,16 +10,16 @@ const DAY: f64 = 24.0 * HOUR;
 pub struct Clock(f64);
 
 impl Clock {
-    /// 前に呼ばれてから過ぎた秒数。留守と呼べる長さの時だけ返す。
-    pub fn gap(&mut self) -> Option<f64> {
-        self.see(now_secs())
+    /// 前に呼ばれてから過ぎた秒数。`least` 秒より短い途切れ (処理落ちなど) は留守とみなさない。
+    pub fn gap(&mut self, least: f64) -> Option<f64> {
+        self.see(now_secs(), least)
     }
 
-    fn see(&mut self, now: f64) -> Option<f64> {
+    fn see(&mut self, now: f64, least: f64) -> Option<f64> {
         // 端末の時計が戻された時は、そこから数え直す。
         let gap = if self.0 > 0.0 { now - self.0 } else { 0.0 };
         self.0 = now;
-        (gap >= MIN_GAP).then_some(gap)
+        (gap >= least).then_some(gap)
     }
 }
 
@@ -62,10 +60,10 @@ mod tests {
     #[test]
     fn only_real_absences_count_and_a_clock_set_back_is_ignored() {
         let mut c = Clock::default();
-        assert_eq!(c.see(1000.0), None, "初回は留守ではない");
-        assert_eq!(c.see(1005.0), None);
-        assert_eq!(c.see(1065.0), Some(60.0));
-        assert_eq!(c.see(500.0), None);
-        assert_eq!(c.see(560.0), Some(60.0));
+        assert_eq!(c.see(1000.0, 20.0), None, "初回は留守ではない");
+        assert_eq!(c.see(1005.0, 20.0), None);
+        assert_eq!(c.see(1065.0, 20.0), Some(60.0));
+        assert_eq!(c.see(500.0, 20.0), None);
+        assert_eq!(c.see(560.0, 20.0), Some(60.0));
     }
 }
