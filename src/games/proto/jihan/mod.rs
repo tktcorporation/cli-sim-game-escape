@@ -171,7 +171,7 @@ impl Proto for Jihan {
         let s = &mut self.state;
         let done = match action_id {
             TO_TOWN => {
-                (s.view, s.chosen) = (View::Town, None);
+                s.go(View::Town);
                 Some(sound::CLICK)
             }
             HURRY => {
@@ -196,7 +196,7 @@ impl Proto for Jihan {
             '1' => self.act(TO_TOWN),
             '2' => self.act(match (self.state.view, self.state.chosen) {
                 (View::At(place), _) if self.state.machines[place].is_none() => BUY,
-                (_, Some(item)) if !self.state.known[item] => LEARN,
+                (View::At(_), Some(item)) if !self.state.known[item] => LEARN,
                 _ => REFILL,
             }),
             '8' | '9' => self.act(SKIP + key as u16 - '8' as u16),

@@ -19,6 +19,8 @@ const FOOTER: u16 = 4;
 const BACK: u16 = 6;
 /// 自販機と缶の棚が重ならずに入る高さ。横向きの電話では足りない。
 const MIN_ROWS: u16 = 20;
+/// 道ばたに見せておく缶の列。
+const PILE_ROWS: usize = 3;
 const WEEK: [&str; 7] = ["月", "火", "水", "木", "金", "土", "日"];
 
 pub fn render(s: &State, f: &mut Frame, area: Rect, cs: &mut ClickState) -> Option<Rect> {
@@ -119,7 +121,7 @@ fn town_words(s: &State, f: &mut Frame, field: Rect, view: (f32, f32), cell: ToC
     if s.playing.is_none() {
         for (i, r) in ui::split(ui::row(field, 0), 3).into_iter().enumerate() {
             let day = s.day + i as u32;
-            let name = if i == 0 { "あす ".to_string() } else { String::new() } + WEEK[day as usize % 7];
+            let name = if i == 0 { "つぎ ".to_string() } else { String::new() } + WEEK[day as usize % 7];
             ui::text(f, r, Line::from(ui::bold(name, if State::weekend(day) { ALERT } else if i == 0 { TEXT } else { QUIET })), Alignment::Center);
         }
     }
@@ -140,9 +142,6 @@ fn town_words(s: &State, f: &mut Frame, field: Rect, view: (f32, f32), cell: ToC
 fn corner_words(s: &State, place: usize, f: &mut Frame, field: Rect, view: (f32, f32), cell: ToCell) {
     let name = Rect::new(field.x + 1, field.y, field.width - 2, 1);
     ui::text(f, name, Line::from(ui::bold(TOWN[place].name, TEXT)), Alignment::Right);
-    if s.complete() && s.playing.is_none() {
-        ui::label(f, field, 1, Line::from(ui::bold("町じゅうに灯りがついた", GOLD)));
-    }
     if s.playing.is_some() || s.machines[place].is_none() {
         return;
     }
@@ -156,6 +155,8 @@ fn corner_words(s: &State, place: usize, f: &mut Frame, field: Rect, view: (f32,
         }
     } else if s.machines[place].as_ref().is_some_and(|m| m.slots.iter().all(|x| x.item.is_none())) {
         ui::label(f, field, row, Line::from(ui::bold("缶を棚へ", TEXT)));
+    } else if s.complete() {
+        ui::label(f, field, row, Line::from(ui::bold("町じゅうに灯りがついた", GOLD)));
     }
 }
 
@@ -473,13 +474,14 @@ fn hint(s: &State, place: usize, b: &mut Brush, view: (f32, f32), time: f32) {
 }
 
 /// 道ばたに並んでいく、その日売れた缶。買えなかった物は赤い影で混ざる。
+/// 自販機に被らないよう、多い日は新しい列だけを残して送る。
 fn pile(visits: &[Visit], now: f32, b: &mut Brush, view: (f32, f32)) {
-    let per_row = ((view.0 - 6.0) / 5.0) as usize;
+    let per_row = (((view.0 - 6.0) / 5.0) as usize).max(1);
     let seen = visits.iter().filter(|v| v.at <= now).count();
-    let rows = visits.len().div_ceil(per_row.max(1)).max(1);
-    for (i, v) in visits.iter().take(seen).enumerate() {
+    let first = seen.div_ceil(per_row).saturating_sub(PILE_ROWS);
+    for (i, v) in visits.iter().take(seen).enumerate().skip(first * per_row) {
         let x = 5.0 + 5.0 * (i % per_row) as f32;
-        let y = view.1 - 5.0 - 7.0 * (rows - 1 - i / per_row) as f32;
+        let y = view.1 - 5.0 - 7.0 * (PILE_ROWS - 1 - (i / per_row - first)) as f32;
         match v.got {
             Some(item) => tiny(b, x, y, item),
             None => {

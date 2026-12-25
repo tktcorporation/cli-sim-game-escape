@@ -26,6 +26,8 @@ pub const WALK: u32 = 46;
 pub const STAND: u32 = 24;
 /// 早回しの間、上の数字を書き換える間隔。
 const BOARD_STEPS: u32 = 30;
+/// 行き詰まった時に手元へ残す額。一番安い缶で棚が1つ満ちる。
+const RESCUE: u32 = 420;
 const START_MONEY: u32 = 2_400;
 /// 最初の日に続けてあけられる回数。答え合わせの面白さを待たせずに見せる。
 const FIRST_DAYS: u32 = 3;
@@ -136,6 +138,8 @@ pub enum View {
 pub struct State {
     pub day: u32,
     pub money: u32,
+    /// 直前の営業が始まる時の所持金。早回しの数字の起点。
+    opening: u32,
     pub known: [bool; GOODS],
     pub machines: [Option<Machine>; PLACES],
     pub visited: [bool; PLACES],
@@ -175,6 +179,7 @@ impl State {
         Self {
             day: 0,
             money: START_MONEY,
+            opening: START_MONEY,
             known: std::array::from_fn(|i| SHELF[i].unlock == 0),
             machines,
             visited: [false; PLACES],
@@ -291,13 +296,26 @@ impl State {
         }
         self.ready -= 1;
         self.run_day();
-        self.playing = Some(0);
+        self.replay();
         true
+    }
+
+    /// 早回しを始める。台の無い場所を見ていたら、客の来る所へ移る。
+    fn replay(&mut self) {
+        self.playing = Some(0);
+        if matches!(self.view, View::At(p) if self.machines[p].is_none()) {
+            self.go(if self.owned() > 1 { View::Town } else { View::At(0) });
+        }
+    }
+
+    pub fn go(&mut self, view: View) {
+        (self.view, self.chosen, self.held) = (view, None, None);
     }
 
     /// 1日ぶんの客をさばく。結果はすぐ確定し、画面は後から早回しで追いかける。
     pub fn run_day(&mut self) {
         let day = self.day;
+        self.opening = self.money;
         for place in 0..PLACES {
             if self.machines[place].is_none() {
                 continue;
@@ -317,29 +335,38 @@ impl State {
         self.day += 1;
         self.visited = [false; PLACES];
         (self.held, self.hurry) = (None, false);
-        // 仕入れも在庫も尽きると何もできなくなるので、棚1つぶんだけ残す。
-        if self.money < 420 && self.machines.iter().flatten().map(Machine::cans).sum::<u32>() < 6 {
-            self.money = 420;
+        self.rescue();
+    }
+
+    /// 仕入れも在庫も尽きると何もできなくなるので、棚1つぶんだけ残す。
+    fn rescue(&mut self) {
+        let cans: u32 = self.machines.iter().flatten().map(Machine::cans).sum();
+        if cans == 0 && self.money < RESCUE {
+            self.money = RESCUE;
         }
     }
 
     /// 端末の日付が進んでいたら、留守のぶんの店を回す。
     pub fn greet(&mut self, today: u32) {
+        // 端末の日付が戻った時は、新しい日付から数え直す。
         if self.today == 0 || today <= self.today {
-            self.today = self.today.max(today);
+            self.today = today;
             return;
         }
         let absent = today - self.today;
         self.today = today;
         if self.machines.iter().flatten().all(|m| m.cans() == 0) {
             self.ready = self.ready.max(1);
+            self.rescue();
             return;
         }
         for _ in 0..absent.min(MAX_AWAY) {
             self.run_day();
         }
-        self.playing = Some(0);
-        self.view = if self.owned() > 1 { View::Town } else { self.view };
+        if self.owned() > 1 {
+            self.go(View::Town);
+        }
+        self.replay();
     }
 
     pub fn owned(&self) -> usize {
@@ -377,8 +404,7 @@ impl State {
     }
 
     pub fn shown_money(&self) -> u32 {
-        let whole: u32 = self.machines.iter().flatten().flat_map(|m| &m.visits).map(|v| v.paid).sum();
-        if self.playing.is_some() { (self.money + self.tally(None, self.board_time()).earned).saturating_sub(whole) } else { self.money }
+        if self.playing.is_some() { self.opening + self.tally(None, self.board_time()).earned } else { self.money }
     }
 
     pub fn shown_slots(&self, place: usize) -> [Slot; SLOTS] {
@@ -449,6 +475,7 @@ impl State {
         }
         self.money -= price;
         self.machines[place] = Some(Machine::default());
+        self.rescue();
         true
     }
 
@@ -459,6 +486,7 @@ impl State {
         }
         self.money -= price;
         self.known[item] = true;
+        self.rescue();
         true
     }
 
@@ -476,7 +504,7 @@ impl State {
             View::Town => {
                 if touch.pressed {
                     if let Some(i) = (0..PLACES).find(|&i| inside(tile(view, i), x, y)) {
-                        (self.view, self.chosen) = (View::At(i), None);
+                        self.go(View::At(i));
                         sound::play(sound::CLICK);
                     }
                 }
@@ -557,7 +585,7 @@ pub fn serve(guests: &[Guest], slots: &mut [Slot; SLOTS]) -> Vec<Visit> {
             let mut visit = Visit { at: g.at, person: g.person, want: g.want, again: g.again, got: None, slot: 0, paid: 0 };
             if let Some((slot, item)) = best {
                 slots[slot].left -= 1;
-                // 待っていた物が並んでいた客は、2本買って帰る。
+                // 待っていた物が並んでいた客は、礼に倍を払う。
                 let times = if g.again { 2 } else { 1 };
                 (visit.got, visit.slot, visit.paid) = (Some(item), slot, SHELF[item].price * times);
             }
@@ -694,10 +722,39 @@ mod tests {
         s.greet(107);
         assert_eq!((s.day, s.playing), (MAX_AWAY, Some(0)));
 
-        let mut poor = State::new(5);
-        poor.money = 0;
-        poor.run_day();
-        assert!(poor.place_can(0, 0, 0) && poor.can_open());
+        for way in 0..3 {
+            let mut poor = State::new(5);
+            poor.today = 100;
+            match way {
+                0 => {
+                    poor.money = 0;
+                    poor.run_day();
+                }
+                1 => {
+                    poor.money = SHELF[4].unlock + 10;
+                    assert!(poor.learn(4));
+                }
+                _ => {
+                    poor.money = 0;
+                    poor.greet(101);
+                }
+            }
+            assert!(poor.place_can(0, 0, 0) && poor.can_open(), "{way}");
+        }
+    }
+
+    #[test]
+    fn the_replay_is_shown_where_the_customers_are() {
+        let mut s = stocked([0, 1, 2, 3, 0, 1]);
+        s.go(View::At(1));
+        assert!(s.open_shop());
+        assert_eq!(s.view, View::At(0));
+
+        // 棚をつまんだまま場所を離れても、次の日が止まらない。
+        let mut s = stocked([0, 1, 2, 3, 0, 1]);
+        s.held = Some(Held { item: 0, x: 0.0, y: 0.0, start: (0.0, 0.0), moved: true });
+        s.go(View::Town);
+        assert!(s.held.is_none());
     }
 
     #[test]
