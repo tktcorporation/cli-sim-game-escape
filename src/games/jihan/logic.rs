@@ -1307,21 +1307,30 @@ mod tests {
 
     #[test]
     fn stopping_every_light_helps_a_little_and_is_never_required() {
-        let earn = |skilled: bool| {
+        let earn = |skilled: bool, full: bool| {
             (1..=4).map(|seed| {
                 let mut s = State::new(seed);
-                (0..SLOTS).for_each(|k| assert!(s.put(0, k, k % 4)));
+                if full {
+                    s.money = u64::MAX / 4;
+                    while let Some(b) = s.next_buys().into_iter().flatten().next() {
+                        s.buy(b);
+                    }
+                }
+                let start = s.money;
+                for site in s.place().sites {
+                    (0..SLOTS).for_each(|k| _ = s.put(site, k, k % 4));
+                }
                 for _ in 0..60 * 900 {
                     s.step(Touch::default());
                     if skilled && s.spin.is_some_and(|p| p.shown.is_none() && p.age > 0.5 && p.lit() == p.goal) {
                         press_machine(&mut s);
                     }
                 }
-                s.money as f64
+                (s.money - start) as f64
             }).sum::<f64>()
         };
-        let k = earn(true) / earn(false);
-        eprintln!("全部当てると{k:.2}倍");
-        assert!((1.1..1.8).contains(&k), "{k:.2}倍");
+        let [one, all] = [false, true].map(|full| earn(true, full) / earn(false, full));
+        eprintln!("全部当てると、台1つで{one:.2}倍 / 6つで{all:.2}倍");
+        assert!((1.1..1.8).contains(&one) && (1.0..1.25).contains(&all), "{one:.2}倍 / {all:.2}倍");
     }
 }
