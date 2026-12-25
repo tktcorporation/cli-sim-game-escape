@@ -1,4 +1,4 @@
-//! 自販機 — 1日5分の放置経営の試作。昨日の客を見て、棚を並べ、町に台を増やす。
+//! 自販機 — 1日5分の放置経営の試作。閉まらない店の棚を並べ、町に台を増やす。
 
 mod art;
 pub mod clerk;
@@ -12,25 +12,39 @@ use ratzilla::ratatui::layout::Rect;
 use ratzilla::ratatui::Frame;
 use serde::{Deserialize, Serialize};
 
-use super::away::{Clock, HOUR};
+use super::away::{self, Clock};
 use super::{store, Proto, Touch, ACTION_BASE};
 use crate::input::ClickState;
 use crate::sound;
 use goods::{GOODS, PEOPLE, PLACES};
-use logic::{Machine, Slot, State, View, BORED_MAX, MAX_DEPTH, WISHES};
+use logic::{Buy, Machine, Slot, State, Truck, View, BORED_MAX, MAX_DEPTH, MAX_TRUCKS, WISHES, WISH_REST};
 
-pub const SAVE_KEY: &str = "proto_jihan";
+pub const SAVE_KEY: &str = "proto_jihan_live";
+/// 読まないセーブの鍵。消す時だけ使う。
+#[cfg(target_arch = "wasm32")]
+pub const OLD_SAVE_KEY: &str = "proto_jihan";
 
 pub const TO_TOWN: u16 = ACTION_BASE;
-pub const REFILL: u16 = ACTION_BASE + 1;
-pub const OPEN: u16 = ACTION_BASE + 2;
-pub const BUY: u16 = ACTION_BASE + 3;
-pub const LEARN: u16 = ACTION_BASE + 4;
-pub const HURRY: u16 = ACTION_BASE + 5;
+pub const BUY_GOOD: u16 = ACTION_BASE + 1;
+pub const BUY_SITE: u16 = ACTION_BASE + 2;
+pub const BUY_TRUCK: u16 = ACTION_BASE + 3;
+/// 場所の画面で、そこに出している物を買う。
+pub const BUY_HERE: u16 = ACTION_BASE + 4;
+pub const MOVE_ON: u16 = ACTION_BASE + 5;
 pub const SKIP: u16 = ACTION_BASE + 20;
 
-/// 「2週間後」を代わりの店番が回す日数。最後の1日は早回しで見せる。
-const LONG_SKIP: u32 = 14;
+/// 「時間を進める」の長さ (秒)。最後の1つだけは、代わりの店番が手を入れながら進む。
+const SKIPS: [f64; 3] = [600.0, 8.0 * away::HOUR, 72.0 * away::HOUR];
+/// 町をゆずるボタンを、押し直しとして受け付ける長さ。
+const ARMED: u32 = 240;
+/// 1度目の押しがそのまま2度目に数えられないよう、受け付けを待つ長さ。
+const ARMING: u32 = 40;
+/// 壊れたセーブを読んでも計算が終わる範囲。遊んでいて届く値ではない。
+const MAX_TIME: f64 = 1e9;
+const MAX_MONEY: u64 = 1_000_000_000_000_000_000;
+const MAX_TOWN: u32 = 999;
+/// 留守を調べる間隔 (ステップ)。
+const LOOK: u32 = 30;
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -38,20 +52,20 @@ struct Kept {
     slots: Vec<(usize, u32)>,
     love: f32,
     wishes: Vec<(usize, usize)>,
-    stale: Vec<u32>,
+    stale: Vec<f32>,
+    rest: Option<f32>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct SaveData {
-    day: u32,
-    money: u32,
+    time: f64,
+    money: u64,
+    town: u32,
     known: Vec<bool>,
     machines: Vec<Option<Kept>>,
-    visited: Vec<bool>,
-    ready: u32,
+    trucks: usize,
     seed: u32,
-    today: u32,
     clock: Clock,
 }
 
@@ -61,16 +75,16 @@ fn encode(s: &State, clock: Clock) -> Option<String> {
         love: m.love,
         wishes: m.wishes.clone(),
         stale: m.stale.to_vec(),
+        rest: Some(m.rest),
     };
     serde_json::to_string(&SaveData {
-        day: s.day,
+        time: s.time,
         money: s.money,
+        town: s.town,
         known: s.known.to_vec(),
         machines: s.machines.iter().map(|m| m.as_ref().map(keep)).collect(),
-        visited: s.visited.to_vec(),
-        ready: s.ready,
+        trucks: s.trucks.len(),
         seed: s.seed,
-        today: s.today,
         clock,
     })
     .ok()
@@ -78,13 +92,10 @@ fn encode(s: &State, clock: Clock) -> Option<String> {
 
 fn decode(json: &str) -> Option<(State, Clock)> {
     let data: SaveData = serde_json::from_str(json).ok()?;
-    let mut s = State::new(data.seed);
-    (s.day, s.money, s.ready, s.today) = (data.day, data.money, data.ready, data.today);
+    let mut s = State::settle(data.seed, data.town.min(MAX_TOWN));
+    (s.time, s.money) = (data.time.clamp(0.0, MAX_TIME), data.money.min(MAX_MONEY));
     for (i, known) in data.known.into_iter().enumerate().take(GOODS) {
         s.known[i] |= known;
-    }
-    for (i, visited) in data.visited.into_iter().enumerate().take(PLACES) {
-        s.visited[i] = visited;
     }
     for (i, kept) in data.machines.into_iter().enumerate().take(PLACES) {
         let Some(kept) = kept else { continue };
@@ -96,14 +107,18 @@ fn decode(json: &str) -> Option<(State, Clock)> {
             }
         }
         m.wishes = kept.wishes.into_iter().filter(|w| w.0 < PEOPLE && w.1 < GOODS).take(WISHES).collect();
-        for (mine, days) in m.stale.iter_mut().zip(kept.stale) {
-            *mine = days.min(BORED_MAX);
+        for (mine, worn) in m.stale.iter_mut().zip(kept.stale) {
+            *mine = worn.clamp(0.0, BORED_MAX);
         }
+        m.rest = kept.rest.unwrap_or(WISH_REST).clamp(0.0, WISH_REST);
         s.machines[i] = Some(m);
     }
+    let home = s.trucks[0];
+    s.trucks = (0..data.trucks.clamp(1, MAX_TRUCKS)).map(|k| Truck { t: home.t + k as f32 * 7.0, ..home }).collect();
     if s.owned() > 1 {
         s.view = View::Town;
     }
+    s.warm_up();
     Some((s, data.clock))
 }
 
@@ -115,51 +130,55 @@ pub struct Jihan {
 impl Jihan {
     pub fn open(seed: u32) -> Self {
         let (state, clock) = store::load(SAVE_KEY).and_then(|j| decode(&j)).unwrap_or_else(|| (State::new(seed), Clock::default()));
-        Self { state, clock }
+        let mut game = Self { state, clock };
+        game.catch_up();
+        game
     }
 
-    fn skip(&mut self, long: bool) -> bool {
-        if self.state.playing.is_some() {
-            return false;
+    /// 閉じていた間や、裏に回っていた間の店を回す。
+    fn catch_up(&mut self) {
+        if let Some(gap) = self.clock.gap() {
+            self.state.away(gap);
+            self.save();
         }
-        let days = if long { LONG_SKIP } else { 1 };
-        self.clock.skip(days as f64 * 24.0 * HOUR);
-        if long {
-            clerk::work(&mut self.state, LONG_SKIP - 1);
-            clerk::invest(&mut self.state);
-            clerk::tend(&mut self.state);
-            // 店番が回した日は済んでいるので、留守として数え直さない。
-            self.state.today = self.clock.day().saturating_sub(1).max(1);
+    }
+
+    fn skip(&mut self, which: usize) -> bool {
+        let Some(&secs) = SKIPS.get(which) else { return false };
+        self.clock.skip(secs);
+        if which + 1 == SKIPS.len() {
+            clerk::work(&mut self.state, (secs / (24.0 * away::HOUR)) as u32);
+        } else {
+            self.state.away(secs);
         }
-        self.state.greet(self.clock.day());
         true
     }
 
-    fn place(&self) -> Option<usize> {
-        match self.state.view {
-            View::At(place) => Some(place),
-            View::Town => None,
+    fn buy(&mut self, what: Option<Buy>) -> bool {
+        let Some(what) = what else { return false };
+        let done = self.state.buy(what);
+        if let (true, Buy::Site(p)) = (done, what) {
+            self.state.go(View::At(p));
         }
+        done
     }
 
-    fn buy(&mut self) -> bool {
-        self.place().is_some_and(|p| self.state.buy_place(p))
-    }
-
-    fn refill(&mut self) -> bool {
-        self.place().is_some_and(|p| self.state.refill(p))
-    }
-
-    fn learn(&mut self) -> bool {
-        self.state.chosen.is_some_and(|item| self.state.learn(item))
+    fn move_on(&mut self) -> bool {
+        if !self.state.complete() || self.state.just_bought() || self.state.leaving > ARMED - ARMING {
+            return false;
+        }
+        if self.state.leaving == 0 {
+            self.state.leaving = ARMED;
+            return true;
+        }
+        self.state.move_on()
     }
 }
 
 impl Proto for Jihan {
     fn step(&mut self, touch: Touch) {
-        // 早回しや並べ替えの途中で日付が変わっても、手を止めてから次の日へ進む。
-        if self.state.clock.is_multiple_of(60) && self.state.playing.is_none() && self.state.held.is_none() {
-            self.state.greet(self.clock.day());
+        if self.state.clock.is_multiple_of(LOOK) {
+            self.catch_up();
         }
         self.state.step(touch);
         if touch.released || self.state.clock.is_multiple_of(300) {
@@ -168,21 +187,21 @@ impl Proto for Jihan {
     }
 
     fn act(&mut self, action_id: u16) {
-        let s = &mut self.state;
+        let [good, site, truck] = self.state.next_buys();
         let done = match action_id {
             TO_TOWN => {
-                s.go(View::Town);
+                self.state.go(View::Town);
                 Some(sound::CLICK)
             }
-            HURRY => {
-                s.hurry = !s.hurry;
-                Some(sound::CLICK)
+            BUY_GOOD => self.buy(good).then_some(sound::ENHANCE),
+            BUY_SITE => self.buy(site).then_some(sound::ENHANCE),
+            BUY_TRUCK => self.buy(truck).then_some(sound::ENHANCE),
+            BUY_HERE => {
+                let offer = if let View::At(p) = self.state.view { self.state.offer(p) } else { None };
+                self.buy(offer).then_some(sound::ENHANCE)
             }
-            OPEN => s.open_shop().then_some(sound::SELECT),
-            REFILL => self.refill().then_some(sound::PURCHASE),
-            BUY => self.buy().then_some(sound::ENHANCE),
-            LEARN => self.learn().then_some(sound::ENHANCE),
-            id if id >= SKIP => self.skip(id > SKIP).then_some(sound::SELECT),
+            MOVE_ON => self.move_on().then_some(sound::SELECT),
+            id if id >= SKIP => self.skip((id - SKIP) as usize).then_some(sound::SELECT),
             _ => None,
         };
         sound::play(done.unwrap_or(sound::ERROR));
@@ -190,16 +209,15 @@ impl Proto for Jihan {
     }
 
     fn key(&mut self, key: char) {
+        let town = self.state.view == View::Town;
         match key {
-            ' ' if self.state.playing.is_some() => self.act(HURRY),
-            ' ' => self.act(OPEN),
+            '1' if town && self.state.complete() => self.act(MOVE_ON),
+            '1' if town => self.act(BUY_GOOD),
+            '2' if town => self.act(BUY_SITE),
+            '3' if town => self.act(BUY_TRUCK),
             '1' => self.act(TO_TOWN),
-            '2' => self.act(match (self.state.view, self.state.chosen) {
-                (View::At(place), _) if self.state.machines[place].is_none() => BUY,
-                (View::At(_), Some(item)) if !self.state.known[item] => LEARN,
-                _ => REFILL,
-            }),
-            '8' | '9' => self.act(SKIP + key as u16 - '8' as u16),
+            '2' => self.act(BUY_HERE),
+            '7'..='9' => self.act(SKIP + key as u16 - '7' as u16),
             _ => {}
         }
     }
@@ -215,39 +233,70 @@ impl Proto for Jihan {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn the_town_survives_closing_the_page() {
-        let mut s = State::new(9);
-        clerk::work(&mut s, 25);
-        assert!(s.place_can(0, 0, 0) || s.visited[0]);
+        let mut s = State::settle(9, 1);
+        clerk::work(&mut s, 2);
         let (back, _) = decode(&encode(&s, Clock::default()).unwrap()).unwrap();
-        assert_eq!((back.day, back.money, back.known, back.visited), (s.day, s.money, s.known, s.visited));
+        assert_eq!((back.time, back.money, back.town, back.known, back.trucks.len()), (s.time, s.money, s.town, s.known, s.trucks.len()));
         for (a, b) in back.machines.iter().zip(&s.machines) {
             assert_eq!(a.is_some(), b.is_some());
             if let (Some(a), Some(b)) = (a, b) {
-                assert_eq!((a.slots, a.love, &a.wishes, a.stale), (b.slots, b.love, &b.wishes, b.stale));
+                assert_eq!((a.slots, a.love, &a.wishes, a.stale, a.rest), (b.slots, b.love, &b.wishes, b.stale, b.rest));
             }
         }
-        assert_eq!(back.sky(back.day), s.sky(s.day), "天気の続きも同じ");
+        assert_eq!(back.air(), s.air(), "天気の続きも同じ");
     }
 
     #[test]
-    fn both_time_skips_land_on_a_replay_of_the_last_day() {
+    fn a_broken_save_neither_hangs_nor_panics() {
+        for json in [
+            r#"{"time":1e300,"money":18446744073709551615,"town":4294967295,"trucks":99}"#,
+            r#"{"time":-5,"machines":[{"slots":[[99,99]],"love":-1,"wishes":[[9,99]],"stale":[1e30],"rest":-3}],"known":[true]}"#,
+            "{}",
+        ] {
+            let (mut s, _) = decode(json).unwrap();
+            s.away(3_600.0);
+            s.step(Touch::default());
+        }
+        assert!(decode("ぼろぼろ").is_none());
+    }
+
+    #[test]
+    fn every_time_skip_earns_and_the_long_one_grows_the_town() {
         let mut game = Jihan { state: State::new(4), clock: Clock::default() };
         game.step(Touch::default());
-        game.state.place_can(0, 0, 0);
-        game.act(SKIP);
-        assert_eq!((game.state.day, game.state.playing), (1, Some(0)));
-        while game.state.playing.is_some() {
-            game.step(Touch::default());
+        game.state.put(0, 0, 0);
+        for which in 0..3 {
+            let before = (game.state.time, game.state.owned());
+            game.act(SKIP + which);
+            assert!(game.state.time - before.0 >= SKIPS[which as usize] - 1.0);
+            assert!(game.state.haul.is_some());
         }
-        game.act(SKIP + 1);
-        assert_eq!((game.state.day, game.state.playing), (1 + LONG_SKIP, Some(0)));
         assert!(game.state.owned() >= 2);
+    }
+
+    #[test]
+    fn handing_the_town_over_takes_two_presses() {
+        let mut game = Jihan { state: State::new(4), clock: Clock::default() };
+        game.state.money = u64::MAX / 2;
+        while let Some(b) = game.state.next_buys().into_iter().flatten().next() {
+            game.state.buy(b);
+        }
+        let wait = |game: &mut Jihan, steps: u32| (0..steps).for_each(|_| game.step(Touch::default()));
+        wait(&mut game, 5);
+        game.state.bought_now();
+        (0..3).for_each(|_| game.act(MOVE_ON));
+        assert_eq!(game.state.leaving, 0, "買った勢いの連打では構えもしない");
+        wait(&mut game, 70);
+        (0..3).for_each(|_| game.act(MOVE_ON));
+        assert_eq!(game.state.town, 0, "連打では出発しない");
+        wait(&mut game, 60);
+        game.act(MOVE_ON);
+        assert_eq!((game.state.town, game.state.owned()), (1, 1));
     }
 }

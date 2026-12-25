@@ -1,4 +1,4 @@
-//! 試作 — 触って比べるための小さなゲーム。1日5分の経営「自販機」、放置の「もぐら」、
+//! 試作 — 触って比べるための小さなゲーム。止まらない店の経営「自販機」、放置の「もぐら」、
 //! 集めて並べる「星獣」、1回で終わる「掘る」「砂」「花火」。
 //!
 //! どれを育てるか決めるための最小の形で、選ばれたものだけを独立したゲームに
@@ -43,7 +43,7 @@ const PICK_SEIJU: u16 = 5;
 const PICK_JIHAN: u16 = 6;
 
 const FRESH: [ui::Entry; 2] = [
-    ("自販機", "棚を並べて、また明日", Color::Rgb(236, 96, 92), PICK_JIHAN),
+    ("自販機", "止まらない店を、並べて育てる", Color::Rgb(236, 96, 92), PICK_JIHAN),
     ("もぐら", "線を引いて、出かける", Color::Rgb(238, 176, 96), PICK_MOGURA),
 ];
 const OTHERS: [ui::Entry; 4] = [
@@ -203,7 +203,7 @@ impl Game for ProtoGame {
 /// 試作のセーブだけを消す。
 #[cfg(target_arch = "wasm32")]
 pub fn delete_saves() {
-    for key in [dig::SAVE_KEY, sand::SAVE_KEY, hanabi::SAVE_KEY, mogura::SAVE_KEY, seiju::SAVE_KEY, jihan::SAVE_KEY] {
+    for key in [dig::SAVE_KEY, sand::SAVE_KEY, hanabi::SAVE_KEY, mogura::SAVE_KEY, seiju::SAVE_KEY, jihan::SAVE_KEY, jihan::OLD_SAVE_KEY] {
         store::remove(key);
     }
 }

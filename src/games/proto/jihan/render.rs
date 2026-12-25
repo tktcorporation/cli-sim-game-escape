@@ -5,23 +5,25 @@ use ratzilla::ratatui::text::Line;
 use ratzilla::ratatui::Frame;
 
 use crate::dot_field::{self, mix, DotField, Rgb};
-use crate::games::proto::ui::{self, ALERT, FAINT, GOLD, GOOD, QUIET, TEXT};
+use crate::games::proto::ui::{self, FAINT, GOLD, GOOD, QUIET, TEXT};
 use crate::input::ClickState;
 
-use super::art::{self, bubble, can, coin, dweller, heart, omen, person, steam, tiny, Brush, Clip, Look, COIN, FRESH, RED, WHITE};
-use super::goods::{Sky, GOODS, PEOPLE, PLACES, SHELF, TOWN};
-use super::logic::{cabinet, slot_at, tile, tray_at, State, View, Visit, BAND, BORED_MAX, DAY_STEPS, LIFT, SLOTS, STAND, TRAY, TRIPS, WALK};
-use super::{BUY, HURRY, LEARN, OPEN, REFILL, SKIP, TO_TOWN};
+use super::art::{self, bubble, can, coin, dweller, heart, omen, person, steam, tiny, Air, Brush, Clip, Look, COIN, FRESH, RED, WHITE};
+use super::goods::{GOODS, PEOPLE, PLACES, SHELF, SITES};
+use super::logic::{
+    cabinet, hour, shelf_gap, slot_at, slot_under, tile, tray_at, tray_height, Buy, State, Truck, View, Walker, BAND, BORED_MAX, DOCK, HAUL_STEPS, LIFT, STAND, WALK,
+};
+use super::{BUY_GOOD, BUY_HERE, BUY_SITE, BUY_TRUCK, MOVE_ON, SKIP, TO_TOWN};
+use crate::games::proto::away;
 
 const HEADER: u16 = 2;
-const FOOTER: u16 = 4;
+const FOOTER: u16 = 5;
 /// 「町」へ戻るボタンの幅。
 const BACK: u16 = 6;
 /// 自販機と缶の棚が重ならずに入る高さ。横向きの電話では足りない。
-const MIN_ROWS: u16 = 20;
-/// 道ばたに見せておく缶の列。
-const PILE_ROWS: usize = 3;
-const WEEK: [&str; 7] = ["月", "火", "水", "木", "金", "土", "日"];
+const MIN_ROWS: u16 = 17;
+/// 予報に並べる空の数 (いまの空を含む)。
+const OUTLOOK: u32 = 4;
 
 pub fn render(s: &State, f: &mut Frame, area: Rect, cs: &mut ClickState) -> Option<Rect> {
     let area = ui::centered(area, 40);
@@ -29,7 +31,7 @@ pub fn render(s: &State, f: &mut Frame, area: Rect, cs: &mut ClickState) -> Opti
     let field = Rect::new(area.x, area.y + HEADER, area.width, area.height - HEADER - FOOTER);
     if field.height < MIN_ROWS {
         dot_field::hide();
-        ui::text(f, ui::row(area, area.height / 2), Line::from(ui::bold("画面を縦にする", TEXT)), Alignment::Center);
+        ui::text(f, ui::row(area, area.height / 2), Line::from(ui::bold("縦に長い画面で", TEXT)), Alignment::Center);
         return None;
     }
     let mut dots = DotField::for_area(field);
@@ -37,137 +39,143 @@ pub fn render(s: &State, f: &mut Frame, area: Rect, cs: &mut ClickState) -> Opti
     s.size.set(view);
     match s.view {
         View::Town => town(s, &mut dots, view),
-        View::At(place) => corner(s, place, &mut dots, view),
+        View::At(site) => corner(s, site, &mut dots, view),
     }
     dots.present(f, field);
     let cell = |x: f32, y: f32| ((x / view.0 * field.width as f32) as u16, (y / view.1 * field.height as f32).round() as u16);
     match s.view {
         View::Town => town_words(s, f, field, view, &cell),
-        View::At(place) => corner_words(s, place, f, field, view, &cell),
+        View::At(site) => corner_words(s, site, f, field, view, &cell),
     }
     let foot = Rect::new(area.x, field.y + field.height, area.width, FOOTER);
     controls(s, f, Rect::new(foot.x, foot.y, foot.width, FOOTER - 1), cs);
-    ui::skip_bar(f, ui::row(foot, FOOTER - 1), cs, SKIP, &["1日".into(), "2週間".into()]);
+    ui::skip_bar(f, ui::row(foot, FOOTER - 1), cs, SKIP, &["10分".into(), "8時間".into(), "3日".into()]);
     Some(field)
 }
 
-fn yen(n: u32) -> String {
-    let digits = n.to_string();
-    let head = digits.len() % 3;
-    let mut out = digits[..head].to_string();
-    for part in digits.as_bytes()[head..].chunks(3) {
-        if !out.is_empty() {
-            out.push(',');
-        }
-        out.push_str(std::str::from_utf8(part).unwrap_or_default());
+/// 桁の大きい金額は万・億で読ませる。
+fn yen(n: u64) -> String {
+    if n >= 1_000_000 {
+        return away::short(n as f64);
     }
-    out
+    if n >= 1_000 { format!("{},{:03}", n / 1_000, n % 1_000) } else { n.to_string() }
 }
 
 fn header(s: &State, f: &mut Frame, area: Rect) {
-    let playing = s.playing.is_some();
-    // 早回しの間は、もう次の日へ進んだ暦を1日戻して見せる。
-    let day = if playing { s.day.saturating_sub(1) } else { s.day };
-    let date = vec![ui::bold(format!("{}日目", day + 1), TEXT), ui::span(format!(" {}", WEEK[day as usize % 7]), if State::weekend(day) { ALERT } else { QUIET })];
+    let site = if let View::At(p) = s.view { Some(p) } else { None };
     // 左上は「戻る」のぶんを空ける。
-    ui::text(f, Rect::new(area.x + 8, area.y, area.width - 8, 1), Line::from(date), Alignment::Left);
+    let rate = vec![ui::span("毎分", QUIET), ui::bold(format!("◎{}", yen(s.rate(site))), GOOD)];
+    ui::text(f, Rect::new(area.x + 8, area.y, area.width - 8, 1), Line::from(rate), Alignment::Left);
     ui::text(f, ui::row(area, 0), Line::from(ui::bold(format!("◎{} ", yen(s.shown_money())), GOLD)), Alignment::Right);
-    if !playing {
-        let left = s.trips_left();
-        let trips = vec![ui::span(" 軽トラ ", QUIET), ui::bold("●".repeat(left as usize), GOLD), ui::span("○".repeat((TRIPS - left) as usize), FAINT)];
-        ui::text(f, ui::row(area, 1), Line::from(trips), Alignment::Left);
-    }
-    let t = s.tally(if let View::At(p) = s.view { Some(p) } else { None }, s.board_time());
-    if playing || t.sold + t.missed > 0 {
-        let word = vec![ui::bold(format!("売れた{}", t.sold), GOOD), ui::span("  ", QUIET), ui::bold(format!("買えず{} ", t.missed), if t.missed > 0 { ALERT } else { QUIET })];
+    if let Some(h) = s.haul {
+        let word = vec![ui::span(format!("{}で ", away::spell(h.secs)), QUIET), ui::bold(format!("+◎{} ", yen(h.total())), GOLD)];
         ui::text(f, ui::row(area, 1), Line::from(word), Alignment::Right);
+    }
+    let chosen = s.held.map(|h| h.item).or(s.chosen);
+    match (site, chosen) {
+        (Some(p), Some(i)) if s.machines[p].is_some() => {
+            let g = &SHELF[i];
+            let tone = if s.known[i] { ui::color(mix(g.color(), WHITE, 0.25)) } else { QUIET };
+            let mut words = vec![ui::bold(format!(" {}", g.name), tone), ui::span(format!(" ◎{}", yen(s.gain(i))), GOLD)];
+            if s.haul.is_none() && s.machines[p].as_ref().is_some_and(|m| m.stale[i] > 2.5) {
+                words.push(ui::span(" 見飽き気味", QUIET));
+            }
+            ui::text(f, ui::row(area, 1), Line::from(words), Alignment::Left);
+        }
+        (None, _) => ui::text(f, ui::row(area, 1), Line::from(ui::span(format!(" {}", s.place().name), QUIET)), Alignment::Left),
+        _ => {}
     }
 }
 
 fn controls(s: &State, f: &mut Frame, area: Rect, cs: &mut ClickState) {
-    let away = |f: &mut Frame, cs: &mut ClickState| {
-        ui::button(f, Rect::new(area.x, area.y, BACK, area.height), cs, TO_TOWN, FAINT, vec![Line::from(ui::bold("町", TEXT))]);
-        Rect::new(area.x + BACK, area.y, area.width - BACK, area.height)
+    let pay = |f: &mut Frame, cs: &mut ClickState, r: Rect, action: u16, name: String, what: Buy| {
+        let on = s.affords(what);
+        let price = format!("◎{}", yen(s.price(what).unwrap_or(0)));
+        let lines = vec![Line::from(ui::bold(name, if on { TEXT } else { QUIET })), Line::from(ui::bold(price, if on { GOLD } else { FAINT }))];
+        ui::button(f, r, cs, action, if on { GOLD } else { FAINT }, lines);
     };
-    if s.playing.is_some() {
-        let area = if s.view != View::Town && s.owned() > 1 { away(f, cs) } else { area };
-        ui::button(f, area, cs, HURRY, if s.hurry { GOLD } else { FAINT }, vec![Line::from(ui::bold("▶▶", if s.hurry { GOLD } else { TEXT }))]);
-        return;
-    }
-    let row = |on: bool, word: String, tone| (if on { tone } else { FAINT }, vec![Line::from(ui::bold(word, if on { TEXT } else { QUIET }))]);
-    let open = if s.ready > 0 { row(s.can_open(), "あける ▶".into(), GOOD) } else { row(false, "また明日".into(), QUIET) };
-    let View::At(place) = s.view else {
-        ui::button(f, area, cs, OPEN, open.0, open.1);
-        return;
-    };
-    let alone = s.owned() == 1 && s.money < TOWN[1].price && s.day < 2;
-    let parts = ui::split(if alone { area } else { away(f, cs) }, 2);
-    let locked = s.chosen.filter(|&i| !s.known[i]);
-    let (action, (edge, words)) = match (&s.machines[place], locked) {
-        (None, _) => (BUY, row(s.money >= TOWN[place].price, format!("◎{}", yen(TOWN[place].price)), GOLD)),
-        (_, Some(i)) => (LEARN, row(s.money >= SHELF[i].unlock, format!("◎{}", yen(SHELF[i].unlock)), GOLD)),
-        _ => {
-            let cost = s.refill_cost(place);
-            (REFILL, row(cost > 0 && s.reachable(place), if cost > 0 { format!("補充◎{}", yen(cost)) } else { "補充".into() }, GOLD))
+    let View::At(site) = s.view else {
+        if s.complete() {
+            let words = if s.leaving > 0 { ("町をゆずって出発 ▶▶", GOLD) } else { ("次の町へ ▶", TEXT) };
+            let next = super::goods::TOWNS[(s.town as usize + 1) % super::goods::TOWNS.len()].name;
+            ui::button(f, area, cs, MOVE_ON, GOLD, vec![Line::from(ui::bold(words.0, words.1)), Line::from(ui::span(next, QUIET))]);
+            return;
         }
+        for (what, r) in s.next_buys().into_iter().zip(ui::split(area, 3)) {
+            match what {
+                Some(b @ Buy::Good(_)) => pay(f, cs, r, BUY_GOOD, "新しい缶".into(), b),
+                Some(b @ Buy::Site(p)) => pay(f, cs, r, BUY_SITE, SITES[p].name.into(), b),
+                Some(b @ Buy::Truck) => pay(f, cs, r, BUY_TRUCK, "軽トラ".into(), b),
+                None => {}
+            }
+        }
+        return;
     };
-    ui::button(f, parts[0], cs, action, edge, words);
-    ui::button(f, parts[1], cs, OPEN, open.0, open.1);
+    ui::button(f, Rect::new(area.x, area.y, BACK, area.height), cs, TO_TOWN, TEXT, vec![Line::from(ui::bold("町", TEXT))]);
+    let rest = Rect::new(area.x + BACK, area.y, area.width - BACK, area.height);
+    match s.offer(site) {
+        Some(b @ Buy::Good(g)) => pay(f, cs, rest, BUY_HERE, SHELF[g].name.into(), b),
+        Some(b) => pay(f, cs, rest, BUY_HERE, SITES[site].name.into(), b),
+        None => {}
+    }
 }
 
 type ToCell<'a> = &'a dyn Fn(f32, f32) -> (u16, u16);
 
-fn town_words(s: &State, f: &mut Frame, field: Rect, view: (f32, f32), cell: ToCell) {
-    if s.playing.is_none() {
-        for (i, r) in ui::split(ui::row(field, 0), 3).into_iter().enumerate() {
-            let day = s.day + i as u32;
-            let name = if i == 0 { "つぎ ".to_string() } else { String::new() } + WEEK[day as usize % 7];
-            ui::text(f, r, Line::from(ui::bold(name, if State::weekend(day) { ALERT } else if i == 0 { TEXT } else { QUIET })), Alignment::Center);
-        }
+/// 「いま」「25分後」「2時間後」。
+fn when(secs: f64) -> String {
+    match secs {
+        s if s <= 0.0 => "いま".into(),
+        s if s < 5_400.0 => format!("{}分後", (s / 60.0).ceil() as u32),
+        s => format!("{}時間後", (s / 3_600.0).round() as u32),
     }
-    for (i, place) in TOWN.iter().enumerate() {
+}
+
+fn town_words(s: &State, f: &mut Frame, field: Rect, view: (f32, f32), cell: ToCell) {
+    for (i, r) in ui::split(ui::row(field, 0), OUTLOOK as u16).into_iter().enumerate() {
+        ui::text(f, r, Line::from(ui::bold(when(s.forecast(i as u32).1), if i == 0 { TEXT } else { QUIET })), Alignment::Center);
+    }
+    for (i, &site) in s.place().sites.iter().enumerate() {
         let (x, y, w, _) = tile(view, i);
         let (cx, cy) = cell(x, y + 2.0);
         let width = cell(w, 0.0).0;
         let at = Rect::new(field.x + cx + 1, field.y + cy.min(field.height - 1), width.saturating_sub(1), 1);
-        let owned = s.machines[i].is_some();
-        ui::text(f, at, Line::from(ui::bold(place.name, if owned { TEXT } else { QUIET })), Alignment::Left);
-        if !owned && at.y + 2 < field.y + field.height {
-            let price = ui::bold(format!("◎{}", yen(place.price)), if s.money >= place.price { GOLD } else { FAINT });
-            ui::text(f, Rect { y: at.y + 2, ..at }, Line::from(price), Alignment::Center);
+        let owned = s.machines[site].is_some();
+        ui::text(f, at, Line::from(ui::bold(SITES[site].name, if owned { TEXT } else { QUIET })), Alignment::Left);
+        if at.y + 2 >= field.y + field.height {
+            continue;
+        }
+        if let Some(price) = s.price(Buy::Site(site)) {
+            let tone = if s.money >= price { GOLD } else { FAINT };
+            ui::text(f, Rect { y: at.y + 2, ..at }, Line::from(ui::bold(format!("◎{}", yen(price)), tone)), Alignment::Center);
+        } else if let Some(h) = s.haul.filter(|h| h.by[site] > 0) {
+            ui::text(f, Rect { y: at.y + 1, ..at }, Line::from(ui::bold(format!("+{}", yen(h.by[site])), GOLD)), Alignment::Left);
         }
     }
 }
 
-fn corner_words(s: &State, place: usize, f: &mut Frame, field: Rect, view: (f32, f32), cell: ToCell) {
+fn corner_words(s: &State, site: usize, f: &mut Frame, field: Rect, view: (f32, f32), cell: ToCell) {
     let name = Rect::new(field.x + 1, field.y, field.width - 2, 1);
-    ui::text(f, name, Line::from(ui::bold(TOWN[place].name, TEXT)), Alignment::Right);
-    if s.playing.is_some() || s.machines[place].is_none() {
-        return;
-    }
-    let row = cell(0.0, view.1 - TRAY - 4.0).1;
-    if let Some(i) = s.held.map(|h| h.item).or(s.chosen) {
-        let g = &SHELF[i];
-        let tone = if s.known[i] { ui::color(mix(g.color(), WHITE, 0.25)) } else { QUIET };
-        ui::label(f, field, row, Line::from(vec![ui::bold(g.name, tone), ui::span(format!("  ◎{}", g.price), GOLD), ui::span(format!(" 仕入{}", g.cost), QUIET)]));
-        if s.machines[place].as_ref().is_some_and(|m| m.stale[i] >= 3) && row > 0 {
-            ui::label(f, field, row - 1, Line::from(ui::span("見飽きられている", QUIET)));
-        }
-    } else if s.machines[place].as_ref().is_some_and(|m| m.slots.iter().all(|x| x.item.is_none())) {
-        ui::label(f, field, row, Line::from(ui::bold("缶を棚へ", TEXT)));
-    } else if s.complete() {
-        ui::label(f, field, row, Line::from(ui::bold("町じゅうに灯りがついた", GOLD)));
+    ui::text(f, name, Line::from(ui::bold(SITES[site].name, TEXT)), Alignment::Right);
+    let Some(m) = &s.machines[site] else { return };
+    ui::text(f, Rect { width: 6, ..name }, Line::from(ui::span("つぎ", QUIET)), Alignment::Left);
+    if m.empty() && s.held.is_none() {
+        ui::label(f, field, cell(0.0, view.1 - tray_height(view.1) - 6.0).1, Line::from(ui::bold("缶を棚へ", TEXT)));
     }
 }
 
 // ── 点描 ──────────────────────────────────────────────
 
-/// 画面の時刻 (0=夜明け, 1=夜) と天気。並べている間は、夜の店先。
-fn hour(s: &State) -> (f32, Sky) {
-    match s.playing {
-        Some(p) => (p as f32 / (DAY_STEPS + 2 * WALK + STAND) as f32, s.sky(s.day.saturating_sub(1))),
-        None => (1.0, Sky::Mild),
-    }
+/// いまの時刻と空。
+struct Scene {
+    t: f32,
+    air: Air,
+    time: f32,
+}
+
+fn scene(s: &State) -> Scene {
+    let (now, before, turn) = s.air();
+    Scene { t: hour(s.time), air: Air { now, before, turn }, time: s.clock as f32 / 60.0 }
 }
 
 /// 客の歩み。
@@ -177,14 +185,22 @@ enum Gait {
     Leaving(f32),
 }
 
-fn gait(v: &Visit, playing: u32) -> Option<Gait> {
-    let t = playing as f32 - v.at * DAY_STEPS as f32;
-    let (walk, stand) = (WALK as f32, STAND as f32);
-    match t {
-        t if t < 0.0 => None,
-        t if t < walk => Some(Gait::Coming(t / walk)),
-        t if t < walk + stand => Some(Gait::Standing((t - walk) / stand)),
-        t if t < 2.0 * walk + stand => Some(Gait::Leaving((t - walk - stand) / walk)),
+fn gait(w: &Walker) -> Gait {
+    match w.t {
+        t if t < WALK => Gait::Coming(t / WALK),
+        t if t < WALK + STAND => Gait::Standing((t - WALK) / STAND),
+        t => Gait::Leaving(((t - WALK - STAND) / WALK).min(1.0)),
+    }
+}
+
+/// 軽トラのいる所。停まる所を 0、画面の外の左を -1、右を 1 とする。
+fn lorry(t: &Truck) -> Option<f32> {
+    let (dock, loaded, gone) = DOCK;
+    let ease = |k: f32| 1.0 - (1.0 - k).powi(2);
+    match t.t {
+        t if t < dock => Some(ease(t / dock) - 1.0),
+        t if t < loaded => Some(0.0),
+        t if t < gone => Some(((t - loaded) / (gone - loaded)).powi(2)),
         _ => None,
     }
 }
@@ -194,47 +210,43 @@ fn whole(view: (f32, f32)) -> Clip {
 }
 
 fn town(s: &State, dots: &mut DotField, view: (f32, f32)) {
-    let time = s.clock as f32 / 60.0;
-    let (t, sky) = hour(s);
+    let sc = scene(s);
     let mut b = Brush { field: dots, clip: (0, 0, view.0 as i32, BAND as i32) };
-    art::heaven(&mut b, t, sky, time, 7);
-    if s.playing.is_none() {
-        for i in 0..3 {
-            omen(&mut b, view.0 * (i as f32 * 2.0 + 1.0) / 6.0, 15.5, s.forecast(i), [1.0, 0.72, 0.48][i as usize], time);
-        }
+    b.block(0.0, 0.0, view.0, BAND, [0.055, 0.060, 0.095]);
+    for i in 0..OUTLOOK {
+        omen(&mut b, view.0 * (i as f32 * 2.0 + 1.0) / (2.0 * OUTLOOK as f32), 15.5, s.forecast(i).0, [1.0, 1.0, 0.72, 0.50][i as usize], sc.time);
     }
     for i in 0..PLACES {
-        window(s, i, &mut b, view, t, sky, time);
+        window(s, i, &mut b, view, &sc);
     }
 }
 
 /// 町の小窓1つ。
-fn window(s: &State, place: usize, b: &mut Brush, view: (f32, f32), t: f32, sky: Sky, time: f32) {
-    let (x, y, w, h) = tile(view, place);
+fn window(s: &State, i: usize, b: &mut Brush, view: (f32, f32), sc: &Scene) {
+    let (x, y, w, h) = tile(view, i);
+    let site = s.place().sites[i];
     b.clip = (x as i32 + 1, y as i32 + 1, (x + w) as i32 - 1, (y + h) as i32 - 1);
     let ground = y + h - 7.0;
-    art::heaven(b, t, sky, time, place as u32 + 20);
-    art::street(b, place, t, time, ground);
-    let Some(m) = &s.machines[place] else {
+    art::heaven(b, sc.t, sc.air, sc.time, site as u32 + 20);
+    art::street(b, site, sc.t, sc.time, ground);
+    let Some(m) = &s.machines[site] else {
         let (l, top, r, bottom) = b.clip;
         for py in top..bottom {
             (l..r).for_each(|px| b.veil(px, py, [0.03, 0.03, 0.06], 0.66));
         }
         return;
     };
-    let shown_day = if s.playing.is_some() { s.day.saturating_sub(1) } else { s.day };
-    if s.festival(shown_day) == Some(place) {
-        art::lanterns(b, y + 10.0, time);
+    if s.festival(s.now()) == Some(site) {
+        art::lanterns(b, y + 10.0, sc.time);
     }
     // 自販機。6つの小さな灯りが棚で、売り切れると赤くなる。
     let (mx, top) = (x + w * 0.68, ground - 17.0);
-    let night = 1.0 - 0.6 * art::daylight(t);
-    b.glow(mx, ground - 8.0, 20.0, [0.72, 0.84, 1.0], 0.55 * night);
+    b.glow(mx, ground - 8.0, 20.0, [0.72, 0.84, 1.0], 0.55 * (1.0 - 0.6 * art::daylight(sc.t)));
     b.block(mx - 7.0, top, mx + 7.0, ground + 1.0, [0.80, 0.22, 0.24]);
     b.block(mx - 6.0, top + 1.0, mx + 6.0, top + 12.0, [0.88, 0.93, 1.0]);
     b.block(mx - 4.0, ground - 3.0, mx + 4.0, ground - 1.0, [0.16, 0.07, 0.09]);
-    for (i, slot) in s.shown_slots(place).iter().enumerate() {
-        let (cx, cy) = (mx - 4.0 + 4.0 * (i % 3) as f32, top + 3.0 + 5.0 * (i / 3) as f32);
+    for (k, slot) in m.slots.iter().enumerate() {
+        let (cx, cy) = (mx - 4.0 + 4.0 * (k % 3) as f32, top + 3.0 + 5.0 * (k / 3) as f32);
         let c = match slot.item {
             Some(item) if slot.left > 0 => SHELF[item].color(),
             Some(_) => [0.75, 0.16, 0.14],
@@ -243,53 +255,68 @@ fn window(s: &State, place: usize, b: &mut Brush, view: (f32, f32), t: f32, sky:
         b.block(cx - 1.0, cy - 1.0, cx + 2.0, cy + 3.0, c);
     }
     (0..m.fans()).for_each(|k| b.block(mx - 6.0 + 3.0 * k as f32, top - 3.0, mx - 4.0 + 3.0 * k as f32, top - 1.0, [1.0, 0.45, 0.55]));
-    match s.playing {
-        Some(p) => {
-            for (i, v) in m.visits.iter().enumerate() {
-                let Some(g) = gait(v, p) else { continue };
-                let (edge, stop, feet) = (x - 3.0, mx - 12.0 - (i % 3) as f32 * 3.0, ground + 2.0 + (i % 3) as f32 * 1.5);
-                match g {
-                    Gait::Coming(k) => dweller(b, edge + (stop - edge) * k, feet, v.person, k * 8.0),
-                    Gait::Standing(k) => {
-                        dweller(b, stop, feet, v.person, 0.0);
-                        if v.got.is_some() {
-                            coin(b, stop, feet - 11.0 - 5.0 * k, 1.2);
-                        }
-                    }
-                    Gait::Leaving(k) => {
-                        let at = stop + (edge - stop) * k;
-                        dweller(b, at, feet, v.person, k * 8.0);
-                        match v.got {
-                            Some(item) => b.block(at + 2.0, feet - 5.0, at + 4.0, feet - 2.0, SHELF[item].color()),
-                            None => tiny(b, at, feet - 13.0, v.want),
-                        }
-                    }
+    // 買えずに待つ客は、欲しい缶を頭に浮かべて台の脇に立つ。
+    for (k, &(who, item)) in m.wishes.iter().enumerate() {
+        let (wx, wy) = (x + 6.0 + 8.0 * k as f32, ground - 13.0 + (sc.time * 2.0 + k as f32).sin());
+        dweller(b, wx, ground + 1.0, who, 0.0);
+        b.disc(wx, wy, 4.2, [0.16, 0.17, 0.25]);
+        tiny(b, wx, wy, item);
+    }
+    for w in &m.walkers {
+        let lane = (w.lane % 3) as f32;
+        let (edge, stop) = if w.right { (x + w_edge(view), mx + 10.0) } else { (x - 3.0, mx - 11.0 - lane * 3.0) };
+        let feet = ground + 2.5 + lane * 1.5;
+        match gait(w) {
+            Gait::Coming(k) => dweller(b, edge + (stop - edge) * k, feet, w.guest.person, k * 8.0),
+            Gait::Standing(k) => {
+                dweller(b, stop, feet, w.guest.person, 0.0);
+                if w.got.is_some() {
+                    coin(b, stop, feet - 11.0 - 5.0 * k, 1.2);
+                }
+            }
+            Gait::Leaving(k) => {
+                let at = stop + (edge - stop) * k;
+                dweller(b, at, feet, w.guest.person, k * 8.0);
+                match w.got {
+                    Some(item) => b.block(at + 2.0, feet - 5.0, at + 4.0, feet - 2.0, SHELF[item].color()),
+                    None => tiny(b, at, feet - 13.0, w.guest.want),
                 }
             }
         }
-        None => {
-            // 明日の人出を、待っている人影の数で見せる。
-            let crowd = s.crowd(place, s.day);
-            let n = (crowd / 11.0).round().clamp(0.0, 9.0) as usize;
-            for i in 0..n {
-                dweller(b, x + 5.0 + (i % 5) as f32 * 4.5, ground + 1.0 + (i / 5) as f32 * 3.0, passer(place, (i as f32 + 0.5) / n as f32), 0.0);
-            }
-            for (i, item) in wants(s, place).into_iter().take(3).enumerate() {
-                let (wx, wy) = (x + 6.0 + 8.0 * i as f32, ground - 15.0 + (time * 2.0 + i as f32).sin());
-                b.disc(wx, wy, 4.2, [0.16, 0.17, 0.25]);
-                tiny(b, wx, wy, item);
-            }
-            if s.visited[place] {
-                truck(b, x + w - 9.0, ground + 5.0);
-            }
+    }
+    for t in s.trucks.iter().filter(|t| t.site == site) {
+        if let Some(k) = lorry(t) {
+            let stop = mx - 14.0;
+            art::truck(b, if k < 0.0 { stop + (stop - x + 8.0) * k } else { stop + (w + 8.0) * k }, ground + 6.0, 1.0, sc.t > 0.6);
         }
     }
-    art::weather(b, sky, time, place as u32 + 40);
+    if let Some(h) = s.haul.filter(|h| h.by[site] > 0) {
+        fountain(b, (mx, top), h.age, 26.0, 1.2, site as u32);
+    }
+    art::weather(b, sc.air, sc.time, site as u32 + 40);
+}
+
+fn w_edge(view: (f32, f32)) -> f32 {
+    view.0 / 2.0 + 3.0
+}
+
+/// 留守に貯まった金が台から湧き、上の財布へ飛んでいく。
+fn fountain(b: &mut Brush, (x, y): (f32, f32), age: u32, rise: f32, size: f32, salt: u32) {
+    if age >= HAUL_STEPS {
+        return;
+    }
+    for k in 0..14 {
+        let t = (age as f32 - k as f32 * 6.0) / 42.0;
+        if (0.0..1.0).contains(&t) {
+            let side = art::hash(salt * 31 + k) * 2.0 - 1.0;
+            coin(b, x + side * rise * 0.7 * t, y + 4.0 - rise * (2.0 * t - t * t) * (0.7 + 0.5 * art::hash(salt * 17 + k)), size);
+        }
+    }
 }
 
 /// 客層の比を並べた帯の、`at` (0..1) の所にいる人。
-fn passer(place: usize, at: f32) -> usize {
-    let mix = &TOWN[place].mix;
+fn passer(site: usize, at: f32) -> usize {
+    let mix = &SITES[site].mix;
     let mut share = at * mix.iter().sum::<f32>();
     (0..PEOPLE)
         .find(|&k| {
@@ -299,68 +326,65 @@ fn passer(place: usize, at: f32) -> usize {
         .unwrap_or(0)
 }
 
-fn truck(b: &mut Brush, x: f32, y: f32) {
-    b.block(x - 6.0, y - 6.0, x + 2.0, y - 1.0, [0.62, 0.66, 0.72]);
-    b.block(x + 2.0, y - 5.0, x + 6.0, y - 1.0, WHITE);
-    b.block(x + 4.0, y - 5.0, x + 6.0, y - 3.0, [0.30, 0.44, 0.60]);
-    b.block(x - 4.0, y - 1.0, x - 2.0, y + 1.0, [0.08; 3]);
-    b.block(x + 2.0, y - 1.0, x + 4.0, y + 1.0, [0.08; 3]);
-}
-
-/// 昨日買えずに帰った客の欲しい物。人数の多い順に、重ねずに。
-fn wants(s: &State, place: usize) -> Vec<usize> {
-    let Some(m) = &s.machines[place] else { return vec![] };
-    let count = |i: usize| m.wishes.iter().filter(|w| w.1 == i).count();
-    let mut all: Vec<usize> = (0..GOODS).filter(|&i| count(i) > 0).collect();
-    all.sort_by_key(|&i| std::cmp::Reverse(count(i)));
-    all
-}
-
-fn corner(s: &State, place: usize, dots: &mut DotField, view: (f32, f32)) {
-    let time = s.clock as f32 / 60.0;
-    let (t, sky) = hour(s);
-    let (left, top, width, tall) = cabinet(view);
+fn corner(s: &State, site: usize, dots: &mut DotField, view: (f32, f32)) {
+    let sc = scene(s);
+    let time = sc.time;
+    let frame = cabinet(view);
+    let (left, top, _, tall) = frame;
     let ground = top + tall;
-    let floor = view.1 - TRAY;
-    let owned = s.machines[place].is_some();
-    let mut b = Brush { field: dots, clip: (0, 0, view.0 as i32, if s.playing.is_some() || !owned { view.1 as i32 } else { floor as i32 }) };
-    art::heaven(&mut b, t, sky, time, place as u32 + 20);
-    art::street(&mut b, place, t, time, ground);
-    let shown_day = if s.playing.is_some() { s.day.saturating_sub(1) } else { s.day };
-    if s.festival(shown_day) == Some(place) {
+    let floor = view.1 - tray_height(view.1);
+    let owned = s.machines[site].as_ref();
+    let mut b = Brush { field: dots, clip: (0, 0, view.0 as i32, if owned.is_none() { view.1 as i32 } else { floor as i32 }) };
+    art::heaven(&mut b, sc.t, sc.air, time, site as u32 + 20);
+    art::street(&mut b, site, sc.t, time, ground);
+    if s.festival(s.now()) == Some(site) {
         art::lanterns(&mut b, 9.0, time);
     }
-    machine(s, place, &mut b, view, art::daylight(t), time);
-    if !owned {
+    machine(s, site, &mut b, view, art::daylight(sc.t), time);
+    let Some(m) = owned else {
         for py in 0..view.1 as i32 {
             (0..view.0 as i32).for_each(|px| b.veil(px, py, [0.03, 0.03, 0.06], 0.55));
         }
         // どんな客が来る場所かを、台を置く前に見せる。
         for i in 0..5 {
-            person(&mut b, view.0 * (0.14 + 0.18 * i as f32), ground + 22.0 + (i % 2) as f32 * 5.0, passer(place, (i as f32 + 0.5) / 5.0), i % 2 == 0, 0.0, false);
+            person(&mut b, view.0 * (0.14 + 0.18 * i as f32), ground + 26.0 + (i % 2) as f32 * 5.0, passer(site, (i as f32 + 0.5) / 5.0), i % 2 == 0, 0.0, false);
         }
         return;
+    };
+    for y in 0..25 {
+        (0..25).for_each(|x| b.veil(x, y, [0.03, 0.04, 0.09], 0.72));
     }
-    match s.playing {
-        Some(p) => {
-            pile(s.machines[place].as_ref().map_or(&[], |m| &m.visits), s.shown_time(), &mut b, view);
-            crowd(s, place, p, &mut b, (left, ground, width));
-            art::weather(&mut b, sky, time, 3);
-        }
-        None => {
-            for y in 0..25 {
-                (0..25).for_each(|x| b.veil(x, y, [0.03, 0.04, 0.09], 0.72));
+    omen(&mut b, 12.0, 15.0, s.forecast(1).0, 1.0, time);
+    waiting(&m.wishes, &mut b, left, ground, time);
+    crowd(&m.walkers, &mut b, frame);
+    for t in s.trucks.iter().filter(|t| t.site == site) {
+        let Some(k) = lorry(t) else { continue };
+        let stop = left - 16.0;
+        let x = if k < 0.0 { stop + (stop + 26.0) * k } else { stop + (view.0 - stop + 26.0) * k };
+        art::truck(&mut b, x, ground + 11.0, 3.0, sc.t > 0.6);
+        // 積み荷が棚へ跳ねて入る。
+        let load = (t.t - DOCK.0) / (DOCK.1 - DOCK.0);
+        if (0.0..1.0).contains(&load) {
+            for (i, item) in m.slots.iter().enumerate().filter_map(|(i, x)| x.item.map(|item| (i, item))) {
+                let k = load * 2.2 - i as f32 * 0.2;
+                if (0.0..1.0).contains(&k) {
+                    let to = slot_at(view, i);
+                    let from = (stop, ground - 8.0);
+                    can(&mut b, from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k - 14.0 * (k * std::f32::consts::PI).sin(), item, FRESH);
+                }
             }
-            omen(&mut b, 12.0, 12.0, s.forecast(0), 1.0, time);
-            waiting(s, place, &mut b, left, ground, time);
-            b.clip = whole(view);
-            tray(s, place, &mut b, view, time);
-            hint(s, place, &mut b, view, time);
-            if let Some(h) = s.held.filter(|h| h.moved) {
-                b.glow(h.x, h.y - LIFT, 13.0, SHELF[h.item].color(), 0.35);
-                can(&mut b, h.x, h.y - LIFT, h.item, FRESH);
-            }
         }
+    }
+    if let Some(h) = s.haul.filter(|h| h.by[site] > 0) {
+        fountain(&mut b, (left + 30.0, top + 6.0), h.age, 40.0, 2.2, 5);
+    }
+    art::weather(&mut b, sc.air, time, 3);
+    b.clip = whole(view);
+    tray(s, site, &mut b, view, time);
+    hint(s, site, &mut b, view, time);
+    if let Some(h) = s.held.filter(|h| h.moved) {
+        b.glow(h.x, h.y - LIFT, 13.0, SHELF[h.item].color(), 0.35);
+        can(&mut b, h.x, h.y - LIFT, h.item, FRESH);
     }
 }
 
@@ -374,20 +398,17 @@ fn machine(s: &State, place: usize, b: &mut Brush, view: (f32, f32), day: f32, t
             b.dot(x as i32 + px, y as i32 + py, red.map(|c: f32| (c * round).min(1.0)));
         }
     }
-    let gap = (h - 14.0) / 5.0 * 2.0;
+    let gap = shelf_gap((x, y, w, h));
     let glass = y + 7.0 + gap * 2.0;
     b.block(x + 3.0, y + 2.0, x + w - 3.0, y + 5.0, [1.0, 0.95, 0.86]);
     b.block(x + 3.0, y + 7.0, x + w - 3.0, glass + 1.0, [0.70, 0.77, 0.86]);
     b.block(x + 4.0, y + 8.0, x + w - 4.0, glass, [0.90, 0.95, 1.0]);
-    b.block(x + 12.0, y + h - 8.0, x + w - 12.0, y + h - 2.0, [0.15, 0.07, 0.09]);
+    b.block(x + 12.0, y + h - 9.0, x + w - 12.0, y + h - 2.0, [0.15, 0.07, 0.09]);
     b.block(x, y + h, x + w, y + h + 2.0, [0.20, 0.09, 0.11]);
-    let slots = s.shown_slots(place);
+    let slots = s.machines[place].as_ref().map(|m| m.slots).unwrap_or_default();
     let stale = s.machines[place].as_ref().map(|m| m.stale);
     let depth = s.machines[place].as_ref().map_or(1, |m| m.depth());
-    let target = s.held.filter(|h| h.moved).and_then(|h| (0..SLOTS).find(|&i| {
-        let at = slot_at(view, i);
-        (h.x - at.0).abs() < 9.5 && (h.y - LIFT - at.1).abs() < 11.5
-    }));
+    let target = s.held.filter(|h| h.moved).and_then(|h| slot_under(view, h.x, h.y - LIFT));
     for (i, slot) in slots.iter().enumerate() {
         let (cx, cy) = slot_at(view, i);
         let base = cy + gap / 2.0 - 3.0;
@@ -404,7 +425,7 @@ fn machine(s: &State, place: usize, b: &mut Brush, view: (f32, f32), day: f32, t
             can(b, cx, cy - 2.0, item, Look { level: 0.86, faded: 1.0, shadow: false });
             continue;
         }
-        let faded = stale.map_or(0.0, |v| v[item] as f32 / BORED_MAX as f32);
+        let faded = stale.map_or(0.0, |v| v[item] / BORED_MAX);
         can(b, cx, cy - 2.0 - drop, item, Look { faded, ..FRESH });
         if SHELF[item].hot {
             steam(b, cx, cy - 7.0, time + i as f32 * 0.4, -0.35);
@@ -412,27 +433,22 @@ fn machine(s: &State, place: usize, b: &mut Brush, view: (f32, f32), day: f32, t
     }
 }
 
-/// 昨日買えずに帰った客が、欲しい物を思い浮かべて待っている。
-fn waiting(s: &State, place: usize, b: &mut Brush, left: f32, ground: f32, time: f32) {
-    let Some(m) = &s.machines[place] else { return };
-    let room = ((left - 2.0) / 18.0) as usize;
-    for (i, item) in wants(s, place).into_iter().take(room.min(4)).enumerate() {
-        let joy = m.slots.iter().any(|x| x.item == Some(item) && x.left > 0);
-        let who = m.wishes.iter().find(|w| w.1 == item).map_or(0, |w| w.0);
-        let x = left - 10.0 - 18.0 * i as f32;
+/// 買えずに待っている客。欲しい物を思い浮かべて、台の脇に立つ。
+fn waiting(wishes: &[(usize, usize)], b: &mut Brush, left: f32, ground: f32, time: f32) {
+    let room = ((left + 8.0) / 17.0) as usize;
+    for (i, &(who, item)) in wishes.iter().take(room).enumerate() {
+        let x = left - 9.0 - 17.0 * i as f32;
         let sway = (time * 2.2 + i as f32 * 1.7).sin();
-        person(b, x, ground + 1.0, who, true, if joy { time * 2.0 } else { 0.0 }, !joy);
-        bubble(b, x, ground - 35.0 + sway, item, joy);
-        let n = m.wishes.iter().filter(|w| w.1 == item).count();
-        (0..n).for_each(|k| b.block(x - 4.0 + 3.0 * k as f32, ground - 48.0 + sway, x - 2.0 + 3.0 * k as f32, ground - 46.0 + sway, if joy { COIN } else { RED }));
+        person(b, x, ground + 1.0, who, true, 0.0, true);
+        bubble(b, x, ground - 35.0 + sway, item);
     }
 }
 
 fn tray(s: &State, place: usize, b: &mut Brush, view: (f32, f32), time: f32) {
-    let floor = view.1 - TRAY;
+    let floor = view.1 - tray_height(view.1);
     b.block(0.0, floor, view.0, view.1, [0.075, 0.078, 0.115]);
     b.block(0.0, floor, view.0, floor + 1.0, [0.22, 0.23, 0.32]);
-    let stale = s.machines[place].as_ref().map_or([0; GOODS], |m| m.stale);
+    let stale = s.machines[place].as_ref().map_or([0.0; GOODS], |m| m.stale);
     for (item, &bored) in stale.iter().enumerate() {
         let (x, y) = tray_at(view, item);
         if s.chosen == Some(item) {
@@ -440,14 +456,14 @@ fn tray(s: &State, place: usize, b: &mut Brush, view: (f32, f32), time: f32) {
             b.block(x - 7.0, y + 9.0, x + 8.0, y + 10.0, COIN);
         }
         if !s.known[item] {
-            let near = s.money >= SHELF[item].unlock;
+            let near = s.affords(Buy::Good(item));
             can(b, x, y, item, Look { shadow: true, level: if near { 2.2 } else { 1.0 }, faded: 0.0 });
             if near {
                 b.glow(x, y, 9.0, COIN, 0.30 + 0.15 * (time * 3.0).sin());
             }
             continue;
         }
-        can(b, x, y, item, Look { faded: bored as f32 / BORED_MAX as f32, ..FRESH });
+        can(b, x, y, item, Look { faded: bored / BORED_MAX, ..FRESH });
         if SHELF[item].hot {
             steam(b, x, y - 5.0, time + item as f32 * 0.3, 0.5);
         }
@@ -457,7 +473,7 @@ fn tray(s: &State, place: usize, b: &mut Brush, view: (f32, f32), time: f32) {
 /// 最初の1本だけ、指の動きで置き方を見せる。
 fn hint(s: &State, place: usize, b: &mut Brush, view: (f32, f32), time: f32) {
     let empty = s.machines[place].as_ref().is_some_and(|m| m.slots.iter().all(|x| x.item.is_none()));
-    if !empty || s.day > 0 || s.held.is_some() || s.chosen.is_some() {
+    if !empty || s.town > 0 || s.held.is_some() || s.chosen.is_some() {
         return;
     }
     let t = (time * 0.45).fract();
@@ -473,75 +489,56 @@ fn hint(s: &State, place: usize, b: &mut Brush, view: (f32, f32), time: f32) {
     }
 }
 
-/// 道ばたに並んでいく、その日売れた缶。買えなかった物は赤い影で混ざる。
-/// 自販機に被らないよう、多い日は新しい列だけを残して送る。
-fn pile(visits: &[Visit], now: f32, b: &mut Brush, view: (f32, f32)) {
-    let per_row = (((view.0 - 6.0) / 5.0) as usize).max(1);
-    let seen = visits.iter().filter(|v| v.at <= now).count();
-    let first = seen.div_ceil(per_row).saturating_sub(PILE_ROWS);
-    for (i, v) in visits.iter().take(seen).enumerate().skip(first * per_row) {
-        let x = 5.0 + 5.0 * (i % per_row) as f32;
-        let y = view.1 - 5.0 - 7.0 * (PILE_ROWS - 1 - (i / per_row - first)) as f32;
-        match v.got {
-            Some(item) => tiny(b, x, y, item),
-            None => {
-                b.block(x - 1.0, y - 3.0, x + 2.0, y + 3.0, SHELF[v.want].color().map(|c| c * 0.22));
-                b.block(x - 1.0, y + 2.0, x + 2.0, y + 3.0, RED);
+/// 道を行く客。買えた人は缶を持って、買えなかった人は欲しい物を浮かべて帰る。
+fn crowd(walkers: &[Walker], b: &mut Brush, (left, top, width, tall): (f32, f32, f32, f32)) {
+    let (ground, port) = (top + tall, left + width / 2.0);
+    for w in walkers {
+        // 棚を隠さない高さの中で3列に散らし、重なっても1人ずつ見えるようにする。
+        let lane = (w.lane % 3) as f32;
+        let feet = ground + 4.0 + lane * 3.0;
+        let stop = if w.right { port + 15.0 + lane * 4.0 } else { port - 15.0 - lane * 5.0 };
+        let edge = if w.right { b.clip.2 as f32 + 8.0 } else { -8.0 };
+        let (who, love) = (w.guest.person, [1.0, 0.45, 0.55]);
+        match gait(w) {
+            Gait::Coming(k) => {
+                let x = edge + (stop - edge) * k;
+                person(b, x, feet, who, !w.right, k * 7.0, false);
+                if w.again {
+                    heart(b, x, feet - 25.0, love);
+                }
+            }
+            Gait::Standing(k) => {
+                person(b, stop, feet, who, !w.right, 0.0, w.got.is_none() && k > 0.3);
+                if let Some(item) = w.got {
+                    if k < 0.7 {
+                        can(b, port, ground - 13.0 + 8.0 * k, item, FRESH);
+                    }
+                    for n in 0..if w.again { 6 } else { 1 } {
+                        coin(b, stop + (n % 3) as f32 * 6.0, feet - 24.0 - 12.0 * k - 6.0 * (n / 3) as f32, 2.2);
+                    }
+                } else if k > 0.3 {
+                    thought(b, stop, feet, w.guest.want);
+                }
+            }
+            Gait::Leaving(k) => {
+                let x = stop + (edge - stop) * k;
+                person(b, x, feet, who, w.right, k * 7.0, w.got.is_none());
+                match w.got {
+                    Some(item) => {
+                        can(b, x + if w.right { 5.0 } else { -5.0 }, feet - 8.0, item, FRESH);
+                        if w.again || item == w.guest.want {
+                            heart(b, x, feet - 25.0 - 3.0 * k, love);
+                        }
+                    }
+                    None => thought(b, x, feet, w.guest.want),
+                }
             }
         }
     }
 }
 
-/// 早回しの客。買えた人は缶を持って、買えなかった人は欲しい物を浮かべて帰る。
-fn crowd(s: &State, place: usize, playing: u32, b: &mut Brush, (left, ground, width): (f32, f32, f32)) {
-    let Some(m) = &s.machines[place] else { return };
-    for (i, v) in m.visits.iter().enumerate() {
-        let Some(g) = gait(v, playing) else { continue };
-        // 奥から手前へ3列に散らし、重なっても1人ずつ見えるようにする。
-        let lane = (i * 2 % 3) as f32;
-        let feet = ground + 4.0 + lane * 11.0;
-        let right = i % 4 == 3;
-        let stop = if right { left + width * 0.72 - lane * 9.0 } else { left - 5.0 + lane * 9.0 };
-        let edge = if right { b.clip.2 as f32 + 8.0 } else { -8.0 };
-        match g {
-            Gait::Coming(k) => {
-                let x = edge + (stop - edge) * k;
-                person(b, x, feet, v.person, !right, k * 7.0, false);
-                if v.again {
-                    heart(b, x, feet - 25.0, [1.0, 0.45, 0.55]);
-                }
-            }
-            Gait::Standing(k) => {
-                person(b, stop, feet, v.person, !right, 0.0, v.got.is_none() && k > 0.4);
-                if let Some(item) = v.got {
-                    let port = left + width / 2.0;
-                    if k < 0.6 {
-                        can(b, port, ground - 12.0 + 7.0 * k, item, FRESH);
-                    }
-                    for n in 0..if v.again { 2 } else { 1 } {
-                        coin(b, stop + n as f32 * 6.0, feet - 24.0 - 12.0 * k, 2.2);
-                    }
-                } else if k > 0.3 {
-                    bubble(b, stop, feet - 36.0, v.want, false);
-                }
-            }
-            Gait::Leaving(k) => {
-                let x = stop + (edge - stop) * k;
-                person(b, x, feet, v.person, right, k * 7.0, v.got.is_none());
-                match v.got {
-                    Some(item) => {
-                        can(b, x + if right { 5.0 } else { -5.0 }, feet - 8.0, item, FRESH);
-                        if v.happy() {
-                            heart(b, x, feet - 25.0 - 3.0 * k, [1.0, 0.45, 0.55]);
-                        }
-                    }
-                    // 帰り道では小さくして、前の客を隠さない。
-                    None => {
-                        b.disc(x, feet - 28.0, 4.4, [0.16, 0.17, 0.25]);
-                        tiny(b, x, feet - 28.0, v.want);
-                    }
-                }
-            }
-        }
-    }
+fn thought(b: &mut Brush, x: f32, feet: f32, item: usize) {
+    b.disc(x, feet - 28.0, 5.4, RED);
+    b.disc(x, feet - 28.0, 4.4, [0.16, 0.17, 0.25]);
+    tiny(b, x, feet - 28.0, item);
 }

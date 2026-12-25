@@ -1,223 +1,221 @@
-//! 自販機 — 自動プレイ。毎日同じ棚を続ける人と、天気や客を見て変える人を比べる。
+//! 自販機 — 自動プレイ。放っておく人・たまに手を入れる人・張りつく人を比べる。
 
+use super::clerk::{arrange, best_shelves, invest, tend, VISITS};
+use super::goods::{Sky, GOODS, PLACES, SHELF, SITES};
+use super::logic::{Buy, Machine, State, MAX_TRUCKS, SLOTS};
 
-
-use super::clerk::{arrange, best_shelves, invest, tend};
-use super::goods::{Sky, GOODS, PLACES, SHELF, TOWN};
-use super::logic::{Machine, State, SLOTS, TRIPS};
+const HOUR: f64 = 3_600.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Style {
-    /// 並の日に一番売れる並びを場所ごとに決め、ずっと補充だけする。
-    Fixed,
-    /// どの場所も路地と同じ並びにする。
-    Same,
-    /// 遊びの数字を知らない人。売れ残りと買えなかった客、暑いか寒いかだけを見る。
-    Watch,
-    /// 天気・縁日・昨日の客から一番売れる並びを読む。
+    /// 最初に並べたきり、触らない。
+    Leave,
+    /// 1日4回覗いて、色あせた缶と待つ客、暑いか寒いかだけを見て並べ替える。
+    Visit,
+    /// 起きている16時間、10分ごとに同じように並べ替える。
+    Glued,
+    /// 1日4回、予報から一番売れる並びを読み切る。
     Read,
 }
 
-/// 天気も曜日も均した、その場所の定番の並び。
-fn usual(s: &State, place: usize) -> [usize; SLOTS] {
-    let mut fresh = State::new(s.seed);
-    fresh.machines[place] = Some(Machine::default());
-    let calm = (1..60).find(|&d| fresh.sky(d) == Sky::Mild && !State::weekend(d) && fresh.festival(d).is_none()).unwrap();
-    best_shelves(&fresh, place, calm, &s.known).0
+/// 天気を均した、その場所の定番の並び。
+fn usual(s: &State, site: usize) -> [usize; SLOTS] {
+    let mut calm = State::new(s.seed);
+    calm.known = s.known;
+    calm.machines[site] = Some(Machine::default());
+    best_shelves(&calm, site, 1)
 }
 
-fn round_robin(s: &State) -> Vec<usize> {
-    let mut own: Vec<usize> = (0..PLACES).filter(|&p| s.machines[p].is_some()).collect();
-    // 人が来るのに缶が少ない台から回る。
-    own.sort_by(|&a, &b| {
-        let need = |p: usize| s.crowd(p, s.day) * (1.5 - s.machines[p].as_ref().unwrap().cans() as f32 / 72.0);
-        need(b).total_cmp(&need(a))
-    });
-    own.truncate(TRIPS as usize);
-    own
-}
-
-fn watch(s: &mut State) {
-    let sky = s.forecast(0);
-    let (hot, cold) = (sky == Sky::Hot, matches!(sky, Sky::Cold | Sky::Snow));
-    for place in round_robin(s) {
-        let m = s.machines[place].clone().unwrap();
-        let fits = |i: usize| s.known[i] && m.stale[i] < 3 && !(hot && SHELF[i].hot) && !(cold && !SHELF[i].hot);
-        let mut sold = [0.0f32; GOODS];
-        for v in &m.visits {
-            // 買えた物は売れ行きとして、買えなかった物はそれより強い手がかりとして数える。
-            if let Some(i) = v.got {
-                sold[i] += 1.0;
-            } else {
-                sold[v.want] += 2.0;
-            }
+/// 遊びの数字を知らない人の並べ替え。
+fn glance(s: &mut State) {
+    let coming = [s.air().0, s.forecast(1).0];
+    let hot = coming.contains(&Sky::Hot);
+    let cold = coming.iter().any(|k| matches!(k, Sky::Cold | Sky::Snow));
+    for site in 0..PLACES {
+        let Some(m) = s.machines[site].clone() else { continue };
+        if m.empty() {
+            let first = usual(s, site);
+            arrange(s, site, first);
+            continue;
         }
-        for (_, i) in &m.wishes {
-            sold[*i] += 2.0;
+        let shown = |i: usize| m.slots.iter().any(|x| x.item == Some(i));
+        let unfit = |i: usize| m.stale[i] > 2.5 || (hot && !cold && SHELF[i].hot) || (cold && !hot && !SHELF[i].hot);
+        // 合わなくなった棚へ、待つ客の欲しい缶、次に1本の儲けが大きい缶の順に入れる。
+        let mut fresh: Vec<usize> = (0..GOODS).filter(|&i| s.known[i] && !shown(i) && !unfit(i)).collect();
+        let pull = |i: usize| SHELF[i].gain as f32 + if m.wishes.iter().any(|w| w.1 == i) { 1e6 } else { 0.0 };
+        fresh.sort_by(|&a, &b| pull(b).total_cmp(&pull(a)));
+        let mut slots: Vec<usize> = (0..SLOTS).filter(|&k| m.slots[k].item.is_some_and(unfit)).collect();
+        if slots.is_empty() && fresh.first().is_some_and(|&i| pull(i) >= 1e6) {
+            // 待つ客のために空けるのは、一番色あせた棚。
+            let worn = |k: &usize| m.slots[*k].item.map_or(0.0, |i| m.stale[i]);
+            slots.extend((0..SLOTS).max_by(|a, b| worn(a).total_cmp(&worn(b))));
         }
-        let mut wanted = [0; SLOTS];
-        for w in &mut wanted {
-            let best = (0..GOODS).filter(|&i| fits(i)).max_by(|&a, &b| sold[a].total_cmp(&sold[b])).unwrap_or(0);
-            *w = best;
-            sold[best] = (sold[best] - 12.0).min(sold[best] * 0.5) - 0.1;
-        }
-        arrange(s, place, wanted);
-    }
-}
-
-/// 金の使い道。
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Spend {
-    PlacesFirst,
-    GoodsFirst,
-    Mixed,
-}
-
-fn spend(s: &mut State, how: Spend) {
-    const KEEP: u32 = 1_500;
-    if how == Spend::Mixed {
-        invest(s);
-        return;
-    }
-    loop {
-        let place = (0..PLACES).find(|&p| s.machines[p].is_none());
-        let item = (0..GOODS).find(|&g| !s.known[g]);
-        let pick_place = place.is_some() && (how == Spend::PlacesFirst || item.is_none());
-        let done = match (place, item) {
-            (Some(p), _) if pick_place => s.money > TOWN[p].price + KEEP && s.buy_place(p),
-            (_, Some(g)) => s.money > SHELF[g].unlock + KEEP && s.learn(g),
-            _ => false,
-        };
-        if !done {
-            return;
+        for (slot, item) in slots.into_iter().zip(fresh) {
+            s.put(site, slot, item);
         }
     }
 }
 
-struct Run {
-    s: State,
-    income: Vec<u32>,
-    swaps: u32,
-    done: Option<u32>,
-}
-
-fn play(seed: u32, days: u32, style: Style) -> Run {
-    play_with(seed, days, style, Spend::Mixed)
-}
-
-fn play_with(seed: u32, days: u32, style: Style, how: Spend) -> Run {
-    let mut r = Run { s: State::new(seed), income: vec![], swaps: 0, done: None };
-    for day in 0..days {
-        spend(&mut r.s, how);
-        let before = r.s.machines.clone();
+fn day(s: &mut State, style: Style, grow: bool) {
+    let look = |s: &mut State, hours: f64| {
+        if grow {
+            invest(s);
+        }
         match style {
-            Style::Read => tend(&mut r.s),
-            Style::Watch => watch(&mut r.s),
-            Style::Fixed | Style::Same => {
-                for p in round_robin(&r.s) {
-                    let w = usual(&r.s, if style == Style::Same { 0 } else { p });
-                    arrange(&mut r.s, p, w);
-                }
-            }
+            Style::Leave => {}
+            Style::Read => tend(s, 2),
+            _ => glance(s),
         }
-        for (a, b) in before.iter().zip(&r.s.machines) {
-            if let (Some(a), Some(b)) = (a, b) {
-                r.swaps += a.slots.iter().zip(&b.slots).filter(|(x, y)| x.item.is_some() && x.item != y.item).count() as u32;
-            }
-        }
-        r.s.run_day();
-        r.income.push(r.s.tally(None, f32::MAX).earned);
-        if r.s.complete() && r.done.is_none() {
-            r.done = Some(day + 1);
-        }
+        s.away(hours * HOUR);
+    };
+    if style == Style::Glued {
+        (0..96).for_each(|_| look(s, 1.0 / 6.0));
+        look(s, 8.0);
+    } else {
+        VISITS.iter().for_each(|&h| look(s, h));
     }
-    r
 }
 
-fn mean(xs: impl Iterator<Item = f32>) -> f32 {
-    let v: Vec<f32> = xs.collect();
-    v.iter().sum::<f32>() / v.len() as f32
-}
-
-/// 台も品も全部そろった町で、並べ方の違いだけを比べる。
-fn full_town(seed: u32, style: Style, days: u32) -> f32 {
+/// 台も缶も軽トラも全部そろった町で、手の入れ方の違いだけを比べる。
+fn full_town(seed: u32, style: Style, days: u32) -> f64 {
     let mut s = State::new(seed);
-    s.money = 3_000_000;
-    for p in 1..PLACES {
-        s.buy_place(p);
+    s.money = 1_000_000_000;
+    while let Some(b) = s.next_buys().into_iter().flatten().next() {
+        s.buy(b);
     }
-    for g in 0..GOODS {
-        s.learn(g);
+    for p in 0..PLACES {
+        let first = usual(&s, p);
+        arrange(&mut s, p, first);
+        s.machines[p].as_mut().unwrap().love = 5_000.0;
     }
     let start = s.money;
-    for _ in 0..days {
-        match style {
-            Style::Read => tend(&mut s),
-            Style::Watch => watch(&mut s),
-            Style::Fixed | Style::Same => {
-                for p in round_robin(&s) {
-                    let w = usual(&s, if style == Style::Same { 0 } else { p });
-                    arrange(&mut s, p, w);
-                }
+    (0..days).for_each(|_| day(&mut s, style, false));
+    (s.money - start) as f64 / days as f64
+}
+
+fn mean(xs: impl Iterator<Item = f64>) -> f64 {
+    let v: Vec<f64> = xs.collect();
+    v.iter().sum::<f64>() / v.len() as f64
+}
+
+fn income(style: Style) -> f64 {
+    mean((1..=6).map(|seed| full_town(seed, style, 5)))
+}
+
+#[test]
+fn a_few_looks_a_day_pay_off_and_watching_all_day_adds_little() {
+    let [leave, visit, glued, read] = [Style::Leave, Style::Visit, Style::Glued, Style::Read].map(income);
+    eprintln!("1日の儲け 放置{leave:.0} / たまに{:.2}倍 / 張りつき{:.2}倍 / 読み切り{:.2}倍", visit / leave, glued / leave, read / leave);
+    assert!(visit > leave * 1.25, "たまの手入れに意味がある");
+    assert!(glued < visit * 1.25, "張りつかなくても損をしない");
+    assert!(read > visit, "予報を読むほど良くなる");
+}
+
+/// 全部そろうまでの日数 (実時間)。
+fn days_to_finish(seed: u32, town: u32, style: Style) -> u32 {
+    let mut s = State::settle(seed, town);
+    let home = s.place().sites[0];
+    let first = usual(&s, home);
+    arrange(&mut s, home, first);
+    (1..=60)
+        .find(|_| {
+            day(&mut s, style, true);
+            s.complete()
+        })
+        .unwrap_or(99)
+}
+
+#[test]
+fn every_town_finishes_in_days_not_hours_or_months() {
+    for town in 0..4 {
+        for seed in 1..=3 {
+            let d = days_to_finish(seed, town, Style::Visit);
+            assert!((4..=16).contains(&d), "町{town} 種{seed}: {d}日");
+        }
+    }
+}
+
+#[test]
+fn the_first_visit_moves_on_every_few_minutes() {
+    for seed in 1..=5 {
+        let mut s = State::new(seed);
+        let first = usual(&s, 0);
+        arrange(&mut s, 0, first);
+        let mut bought = vec![];
+        for minute in 1..=60 {
+            s.away(60.0);
+            if invest(&mut s) {
+                bought.push(minute);
             }
         }
-        s.run_day();
-    }
-    (s.money as f32 - start as f32) / days as f32
-}
-
-#[test]
-fn changing_the_shelves_with_the_day_beats_repeating_them() {
-    let gain = |style| mean((1..=8).map(|seed| full_town(seed, style, 40)));
-    let (same, fixed, watch, read) = (gain(Style::Same), gain(Style::Fixed), gain(Style::Watch), gain(Style::Read));
-    assert!(fixed > same * 1.3, "場所ごとに並べ分ける意味がある: {fixed} / {same}");
-    assert!(watch > fixed * 1.2, "客と天気を見るだけで定番を上回る: {watch} / {fixed}");
-    assert!(read > fixed * 1.5, "読み切れば大きく上回る: {read} / {fixed}");
-}
-
-#[test]
-fn a_watchful_player_grows_the_town_in_about_a_month_and_never_stalls() {
-    for seed in 1..=12 {
-        let r = play(seed, 60, Style::Watch);
-        let done = r.done.unwrap_or(99);
-        assert!((25..=50).contains(&done), "種{seed}: {done}日で全部そろう");
-        assert!(r.income.iter().all(|&i| i > 0), "種{seed}: 1本も売れない日がある {:?}", r.income);
-        assert!(play(seed, 11, Style::Watch).s.owned() >= 2, "種{seed}: 2台目が遅い");
+        assert!(bought[0] <= 4 && bought.len() >= 3, "種{seed}: 買えた分 {bought:?}");
     }
 }
 
 #[test]
-fn money_has_to_be_shared_between_places_and_goods() {
-    let days = |how| mean((1..=8).map(|seed| play_with(seed, 80, Style::Watch, how).done.unwrap_or(80) as f32));
-    let (places, goods, mixed) = (days(Spend::PlacesFirst), days(Spend::GoodsFirst), days(Spend::Mixed));
-    eprintln!("全部そろうまで 台だけ先に{places:.0}日 / 品だけ先に{goods:.0}日 / 両方{mixed:.0}日");
-    assert!(places.min(goods) > mixed * 1.15, "どちらかに寄せると遅れる: {places} {goods} {mixed}");
+fn a_second_truck_and_a_deeper_shelf_are_worth_having() {
+    let earn = |trucks: usize| {
+        mean((1..=4).map(|seed| {
+            let mut s = State::new(seed);
+            s.money = 1_000_000_000;
+            (1..PLACES).for_each(|p| assert!(s.buy(Buy::Site(p))));
+            (1..trucks).for_each(|_| assert!(s.buy(Buy::Truck)));
+            for p in 0..PLACES {
+                let first = usual(&s, p);
+                arrange(&mut s, p, first);
+            }
+            let start = s.money;
+            s.away(24.0 * HOUR);
+            (s.money - start) as f64
+        }))
+    };
+    let [one, two, three] = [1, 2, MAX_TRUCKS].map(earn);
+    eprintln!("軽トラ 1台{one:.0} / 2台{:.2}倍 / 3台{:.2}倍", two / one, three / one);
+    assert!(two > one * 1.15 && three > two * 1.03);
 }
 
 #[test]
 #[ignore = "人が読むための進み方の一覧"]
 fn report() {
-    for style in [Style::Same, Style::Fixed, Style::Watch, Style::Read] {
-        let runs: Vec<Run> = (1..=8).map(|seed| play(seed, 60, style)).collect();
-        let at = |d: usize| mean(runs.iter().map(|r| r.income[d - 3..d].iter().sum::<u32>() as f32 / 3.0));
-        let own = |d: u32| mean((1..=4).map(|seed| play(seed, d, style).s.owned() as f32));
-        let done: Vec<_> = runs.iter().map(|r| r.done).collect();
-        eprintln!(
-            "{style:?}: 売上 3日{:.0} 7日{:.0} 14日{:.0} 30日{:.0} / 台 7日{:.1} 14日{:.1} 30日{:.1} / 入替 {:.1}/日 / 全部そろう {done:?} / そろった町の儲け {:.0}/日",
-            at(3), at(7), at(14), at(30), own(7), own(14), own(30),
-            mean(runs.iter().map(|r| r.swaps as f32 / 60.0)),
-            mean((1..=8).map(|seed| full_town(seed, style, 40))),
-        );
-    }
-    let s = State::new(3);
-    let all = [true; GOODS];
-    for (p, place) in TOWN.iter().enumerate() {
-        for sky in [Sky::Hot, Sky::Mild, Sky::Cold] {
-            let d = (1..90).find(|&d| s.sky(d) == sky && !State::weekend(d)).unwrap();
-            let names: Vec<_> = best_shelves(&s, p, d, &all).0.map(|i| SHELF[i].name).to_vec();
-            eprintln!("{} {sky:?}: {}", place.name, names.join(" "));
+    for town in 0..4 {
+        for style in [Style::Leave, Style::Visit, Style::Glued, Style::Read] {
+            let d: Vec<u32> = (1..=4).map(|seed| days_to_finish(seed, town, style)).collect();
+            eprintln!("町{town} {style:?}: 全部そろうまで {d:?}日");
         }
     }
-    let skies: String = (0..40).map(|d| match s.sky(d) { Sky::Hot => '暑', Sky::Mild => '並', Sky::Rain => '雨', Sky::Cold => '寒', Sky::Snow => '雪' }).collect();
+    let mut s = State::new(3);
+    let first = usual(&s, 0);
+    arrange(&mut s, 0, first);
+    let mut at = 0.0;
+    let mut log = String::new();
+    for step in 0..2_000 {
+        let gap = if at < 0.5 { 1.0 / 60.0 } else { 0.5 };
+        glance(&mut s);
+        for b in s.next_buys().into_iter().flatten() {
+            if s.affords(b) && s.buy(b) {
+                log += &format!("{at:.1}h {b:?} / ");
+            }
+        }
+        s.away(gap * HOUR);
+        at += gap;
+        if s.complete() || step == 1_999 {
+            break;
+        }
+    }
+    eprintln!("30分おき: {log}");
+    for (p, site) in SITES.iter().enumerate() {
+        for sky in [Sky::Hot, Sky::Mild, Sky::Rain, Sky::Cold] {
+            let mut calm = State::new(3);
+            calm.known = [true; GOODS];
+            calm.machines[p] = Some(Machine::default());
+            let i = (1..200).find(|&i| calm.sky(i) == sky).unwrap();
+            while calm.now() < i {
+                calm.time += 100.0;
+            }
+            let names: Vec<_> = best_shelves(&calm, p, 1).map(|i| SHELF[i].name).to_vec();
+            eprintln!("{} {sky:?} 人出{:.0}: {}", site.name, calm.crowd(p, i, &Default::default()), names.join(" "));
+        }
+    }
+    let skies: String = (0..60).map(|d| match s.sky(d) { Sky::Hot => '暑', Sky::Mild => '並', Sky::Rain => '雨', Sky::Cold => '寒', Sky::Snow => '雪' }).collect();
     eprintln!("{skies}");
 }

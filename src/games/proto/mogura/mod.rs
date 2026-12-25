@@ -39,6 +39,9 @@ struct SaveData {
     trail: Trail,
     /// 引いてある線 (先端の番号, これから掘る点)。
     routes: Vec<(usize, Vec<(i32, i32)>)>,
+    /// 線ごとの、次の点を掘り進めたぶん。深い土は1点に何十分もかかるので、
+    /// 残さないと、こまめに開くほど掘り進まない。
+    dug: Vec<f32>,
     taken: Vec<usize>,
     coins: f64,
     levels: [u8; 3],
@@ -67,6 +70,7 @@ fn encode(s: &State, clock: Clock) -> Option<String> {
         seed: s.seed,
         trail: s.nodes.iter().enumerate().map(|(i, n)| (tenth(n.x), tenth(n.y), (i - n.parent) as u32)).collect(),
         routes: s.routes.iter().map(|r| (r.from, r.ahead.iter().map(|&(x, y)| (tenth(x), tenth(y))).collect())).collect(),
+        dug: s.routes.iter().map(|r| r.done).collect(),
         taken: picked(s.world.gems.iter().map(|g| g.taken)),
         coins: s.coins + s.harvest.as_ref().map_or(0.0, |h| h.coins),
         levels: s.levels,
@@ -112,9 +116,10 @@ fn decode(json: &str) -> Option<(State, Clock)> {
     s.levels = data.levels.map(|l| l.min(16));
     s.found = data.found;
     s.refresh();
-    for (from, points) in data.routes {
+    for (i, (from, points)) in data.routes.into_iter().enumerate() {
         if from < s.nodes.len() {
-            s.restore_line(from, points.iter().map(|&(x, y)| (x as f32 / 10.0, y as f32 / 10.0)).collect());
+            let done = data.dug.get(i).map_or(0.0, |d| d.max(0.0));
+            s.restore_line(from, points.iter().map(|&(x, y)| (x as f32 / 10.0, y as f32 / 10.0)).collect(), done);
         }
     }
     s.resume();

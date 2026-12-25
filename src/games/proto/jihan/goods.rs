@@ -34,10 +34,8 @@ pub enum Mark {
 pub struct Good {
     pub name: &'static str,
     pub hot: bool,
-    pub price: u32,
-    pub cost: u32,
-    /// 仕入れ先をひらく値段。0 は最初から仕入れられる。
-    pub unlock: u32,
+    /// 1本売れるごとの儲け。仕入れ値は売れた時に引いてある。
+    pub gain: u32,
     pub shape: Shape,
     pub mark: Mark,
     traits: Traits,
@@ -53,23 +51,23 @@ impl Good {
 }
 
 #[allow(clippy::too_many_arguments)]
-const fn good(name: &'static str, hot: bool, price: u32, cost: u32, unlock: u32, shape: Shape, mark: Mark, traits: Traits, draw: f32, tone: (u8, u8, u8)) -> Good {
-    Good { name, hot, price, cost, unlock, shape, mark, traits, draw, tone }
+const fn good(name: &'static str, hot: bool, gain: u32, shape: Shape, mark: Mark, traits: Traits, draw: f32, tone: (u8, u8, u8)) -> Good {
+    Good { name, hot, gain, shape, mark, traits, draw, tone }
 }
 
 pub const SHELF: [Good; GOODS] = [
-    good("水", false, 100, 35, 0, Shape::Bottle, Mark::Drop, [0.8, 0.0, 0.0, 0.0, 0.9, 0.2], 0.0, (120, 196, 255)),
-    good("お茶", false, 120, 50, 0, Shape::Bottle, Mark::Leaf, [0.6, 0.0, 0.0, 0.1, 1.0, 0.0], 0.0, (116, 206, 104)),
-    good("ソーダ", false, 130, 55, 0, Shape::Can, Mark::Bubbles, [0.8, 0.0, 0.9, 0.0, 0.0, 0.1], 0.0, (64, 214, 196)),
-    good("ホットコーヒー", true, 130, 55, 0, Shape::Short, Mark::Bean, [0.0, 0.7, 0.1, 1.0, 0.0, 0.0], 0.0, (196, 112, 62)),
-    good("あつい茶", true, 120, 50, 1_500, Shape::Bottle, Mark::Leaf, [0.0, 0.9, 0.0, 0.1, 0.9, 0.0], 0.0, (222, 148, 48)),
-    good("スポーツ", false, 150, 65, 2_500, Shape::Bottle, Mark::Bolt, [0.9, 0.0, 0.2, 0.0, 0.4, 0.9], 0.0, (92, 128, 255)),
-    good("冷コーヒー", false, 140, 60, 4_000, Shape::Can, Mark::Bean, [0.7, 0.0, 0.1, 1.0, 0.1, 0.0], 0.0, (150, 128, 170)),
-    good("ココア", true, 140, 60, 6_500, Shape::Short, Mark::Heart, [0.0, 0.8, 1.0, 0.0, 0.0, 0.1], 0.0, (240, 118, 128)),
-    good("コーンスープ", true, 150, 65, 10_000, Shape::Short, Mark::Corn, [0.0, 1.0, 0.3, 0.0, 0.2, 0.7], 0.0, (250, 206, 78)),
-    good("ビリビリ", false, 210, 95, 15_000, Shape::Can, Mark::Bolt, [0.5, 0.0, 0.5, 0.9, 0.0, 1.0], 0.0, (204, 240, 70)),
-    good("おみくじ缶", true, 180, 100, 22_000, Shape::Short, Mark::Knot, [0.3, 0.3, 0.5, 0.3, 0.3, 0.3], 0.10, (238, 78, 70)),
-    good("星ソーダ", false, 300, 150, 32_000, Shape::Can, Mark::Star, [0.5, 0.1, 0.8, 0.2, 0.0, 0.3], 0.25, (176, 122, 255)),
+    good("水", false, 65, Shape::Bottle, Mark::Drop, [0.8, 0.0, 0.0, 0.0, 0.9, 0.2], 0.0, (120, 196, 255)),
+    good("お茶", false, 70, Shape::Bottle, Mark::Leaf, [0.6, 0.0, 0.0, 0.1, 1.0, 0.0], 0.0, (116, 206, 104)),
+    good("ソーダ", false, 75, Shape::Can, Mark::Bubbles, [0.8, 0.0, 0.9, 0.0, 0.0, 0.1], 0.0, (64, 214, 196)),
+    good("ホットコーヒー", true, 75, Shape::Short, Mark::Bean, [0.0, 0.7, 0.1, 1.0, 0.0, 0.0], 0.0, (196, 112, 62)),
+    good("あつい茶", true, 75, Shape::Bottle, Mark::Leaf, [0.0, 0.9, 0.0, 0.1, 0.9, 0.0], 0.0, (222, 148, 48)),
+    good("スポーツ", false, 90, Shape::Bottle, Mark::Bolt, [0.9, 0.0, 0.2, 0.0, 0.4, 0.9], 0.0, (92, 128, 255)),
+    good("冷コーヒー", false, 90, Shape::Can, Mark::Bean, [0.7, 0.0, 0.1, 1.0, 0.1, 0.0], 0.0, (150, 128, 170)),
+    good("ココア", true, 100, Shape::Short, Mark::Heart, [0.0, 0.8, 1.0, 0.0, 0.0, 0.1], 0.0, (240, 118, 128)),
+    good("コーンスープ", true, 110, Shape::Short, Mark::Corn, [0.0, 1.0, 0.3, 0.0, 0.2, 0.7], 0.0, (250, 206, 78)),
+    good("ビリビリ", false, 140, Shape::Can, Mark::Bolt, [0.5, 0.0, 0.5, 0.9, 0.0, 1.0], 0.0, (204, 240, 70)),
+    good("おみくじ缶", true, 120, Shape::Short, Mark::Knot, [0.3, 0.3, 0.5, 0.3, 0.3, 0.3], 0.10, (238, 78, 70)),
+    good("星ソーダ", false, 200, Shape::Can, Mark::Star, [0.5, 0.1, 0.8, 0.2, 0.0, 0.3], 0.25, (176, 122, 255)),
 ];
 
 pub struct Person {
@@ -111,32 +109,74 @@ impl Sky {
 
 pub struct Place {
     pub name: &'static str,
-    pub price: u32,
-    /// 並の日に通りかかる人数。
+    /// 並の空の下で通りかかる人数の目安。
     pub crowd: f32,
     /// 客層の比。`FOLK` と同じ並び。
     pub mix: [f32; PEOPLE],
-    /// 天気ごとの人出。`Sky` と同じ並び。
+    /// 空模様ごとの人出。`Sky` と同じ並び。
     pub by_sky: [f32; 5],
-    pub weekend: f32,
     /// 標高や風で、ほかより温かい物が欲しくなるぶん。
     chill: f32,
 }
 
-pub const TOWN: [Place; PLACES] = [
-    Place { name: "路地", price: 0, crowd: 26.0, mix: [4.0, 2.0, 2.0, 0.0, 0.0], by_sky: [1.0, 1.0, 0.8, 0.9, 0.8], weekend: 1.1, chill: 0.0 },
-    Place { name: "学校", price: 3_500, crowd: 36.0, mix: [0.0, 8.0, 1.0, 0.0, 0.0], by_sky: [1.2, 1.0, 0.9, 1.0, 0.9], weekend: 0.25, chill: 0.0 },
-    Place { name: "工事現場", price: 13_000, crowd: 40.0, mix: [0.0, 0.0, 1.0, 8.0, 0.0], by_sky: [1.3, 1.1, 0.15, 1.1, 0.4], weekend: 0.5, chill: 0.0 },
-    Place { name: "駅前", price: 28_000, crowd: 50.0, mix: [1.0, 2.0, 7.0, 0.0, 2.0], by_sky: [1.0, 1.0, 1.2, 1.1, 0.9], weekend: 0.65, chill: 0.0 },
-    Place { name: "浜辺", price: 50_000, crowd: 46.0, mix: [0.0, 4.0, 0.0, 0.0, 6.0], by_sky: [2.0, 1.0, 0.2, 0.35, 0.15], weekend: 1.6, chill: -0.2 },
-    Place { name: "山の駅", price: 80_000, crowd: 44.0, mix: [4.0, 0.0, 0.0, 1.0, 6.0], by_sky: [1.1, 1.0, 0.4, 1.2, 1.7], weekend: 1.7, chill: 0.5 },
+pub const SITES: [Place; PLACES] = [
+    Place { name: "路地", crowd: 26.0, mix: [4.0, 2.0, 2.0, 0.0, 0.0], by_sky: [1.0, 1.0, 0.8, 0.9, 0.8], chill: 0.0 },
+    Place { name: "学校", crowd: 30.0, mix: [0.0, 8.0, 1.0, 0.0, 0.0], by_sky: [1.2, 1.0, 0.8, 1.0, 0.8], chill: 0.0 },
+    Place { name: "工事現場", crowd: 32.0, mix: [0.0, 0.0, 1.0, 8.0, 0.0], by_sky: [1.3, 1.1, 0.3, 1.1, 0.5], chill: 0.0 },
+    Place { name: "駅前", crowd: 36.0, mix: [1.0, 2.0, 7.0, 0.0, 2.0], by_sky: [1.0, 1.0, 1.2, 1.1, 0.9], chill: 0.0 },
+    Place { name: "浜辺", crowd: 36.0, mix: [0.0, 4.0, 0.0, 0.0, 6.0], by_sky: [1.7, 1.0, 0.3, 0.5, 0.3], chill: -0.2 },
+    Place { name: "山の駅", crowd: 36.0, mix: [4.0, 0.0, 0.0, 1.0, 6.0], by_sky: [1.1, 1.0, 0.5, 1.2, 1.5], chill: 0.5 },
 ];
 
-/// その客がその日にその飲み物を欲しがる強さ (気まぐれは含まない)。
-pub fn craving(person: usize, place: usize, sky: Sky, item: usize) -> f32 {
+/// 1日のうちで、その客がよく歩く時間。夜明け・朝・昼・夕・夜・夜ふけの順で、
+/// 合計を6にそろえ、1日を通した人数が時間帯で変わらないようにする。
+const HOURS: [[f32; 6]; PEOPLE] = [
+    [1.4, 1.5, 1.1, 0.8, 0.6, 0.6],
+    [0.7, 1.1, 0.9, 1.7, 1.0, 0.6],
+    [0.8, 1.3, 0.8, 1.3, 1.2, 0.6],
+    [0.9, 1.3, 1.5, 1.1, 0.6, 0.6],
+    [0.7, 1.2, 1.4, 1.3, 0.8, 0.6],
+];
+
+/// 時刻 `t` (0..1、0 が夜明け) にその客がどれだけ歩いているか。
+pub fn about(person: usize, t: f32) -> f32 {
+    let at = t.rem_euclid(1.0) * 6.0;
+    let (i, k) = (at as usize % 6, at.fract());
+    HOURS[person][i] * (1.0 - k) + HOURS[person][(i + 1) % 6] * k
+}
+
+/// 町1つ。空の癖が違うので、前の町で覚えた並びがそのままは通じない。
+pub struct Town {
+    pub name: &'static str,
+    /// 暑さ寒さの偏り。
+    pub heat: f32,
+    /// 雨の降りやすさ。
+    pub rain: f32,
+    /// ひらく順。先頭は最初から台がある。
+    pub sites: [usize; PLACES],
+    /// 仕入れられるようになる順。先頭の `FIRST_GOODS` 種は最初から並べられる。
+    pub goods: [usize; GOODS],
+}
+
+pub const FIRST_GOODS: usize = 4;
+
+pub const TOWNS: [Town; 4] = [
+    Town { name: "はじめの町", heat: 0.0, rain: 0.20, sites: [0, 1, 2, 3, 4, 5], goods: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] },
+    Town { name: "北の町", heat: -0.55, rain: 0.15, sites: [5, 0, 2, 3, 1, 4], goods: [4, 3, 1, 0, 7, 8, 2, 5, 6, 10, 9, 11] },
+    Town { name: "南の町", heat: 0.55, rain: 0.20, sites: [4, 1, 0, 2, 3, 5], goods: [0, 2, 1, 5, 6, 3, 9, 4, 7, 8, 10, 11] },
+    Town { name: "雨の町", heat: -0.1, rain: 0.55, sites: [3, 0, 1, 5, 2, 4], goods: [1, 3, 2, 8, 4, 0, 7, 6, 5, 10, 9, 11] },
+];
+
+/// n番目にひらく物の値段。はじめの町での額で、次の町へ進むほど物価が上がる。
+pub const GOOD_COST: [u64; GOODS - FIRST_GOODS] = [1_500, 12_000, 60_000, 250_000, 1_000_000, 3_200_000, 8_000_000, 20_000_000];
+pub const SITE_COST: [u64; PLACES - 1] = [5_000, 110_000, 1_200_000, 6_000_000, 24_000_000];
+pub const TRUCK_COST: [u64; 2] = [450_000, 12_000_000];
+
+/// その客がその空の下でその飲み物を欲しがる強さ (気まぐれは含まない)。
+pub fn craving(person: usize, site: usize, sky: Sky, item: usize) -> f32 {
     let (likes, traits) = (&FOLK[person].likes, &SHELF[item].traits);
     let (cool, warm) = sky.pull();
-    let chill = TOWN[place].chill;
+    let chill = SITES[site].chill;
     let taste: f32 = likes.iter().zip(traits).map(|(l, t)| l * t).sum();
     taste + traits[0] * (cool - chill) + traits[1] * (warm + chill)
 }

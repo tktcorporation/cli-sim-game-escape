@@ -94,7 +94,7 @@ pub struct Node {
 pub struct Route {
     pub from: usize,
     pub ahead: Vec<(f32, f32)>,
-    done: f32,
+    pub done: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -636,7 +636,7 @@ impl State {
         let mut t = 0.0;
         while t < total && !(self.routes.is_empty() && t >= HEAP_SECS) {
             // 線が尽きたら、あとは同じ稼ぎが続くだけなのでまとめて進める。
-            let dt = if self.routes.is_empty() { total.min(HEAP_SECS) - t } else { 2.0 };
+            let dt = if self.routes.is_empty() { total.min(HEAP_SECS) - t } else { (total - t).min(2.0) };
             let earned = self.work(dt);
             if t < HEAP_SECS {
                 heap += earned;
@@ -1090,15 +1090,15 @@ impl State {
     }
 
     /// 保存してあった線を引き直す。
-    pub fn restore_line(&mut self, from: usize, ahead: Vec<(f32, f32)>) {
-        self.routes.push(Route { from, ahead, done: 0.0 });
+    pub fn restore_line(&mut self, from: usize, ahead: Vec<(f32, f32)>, done: f32) {
+        self.routes.push(Route { from, ahead, done });
         self.assign();
     }
 
     /// 指を使わずに線を引く (自動プレイ用)。
     #[cfg(test)]
     pub fn plan(&mut self, from: usize, points: &[(f32, f32)]) {
-        self.restore_line(from, Vec::new());
+        self.restore_line(from, Vec::new(), 0.0);
         for &(x, y) in points {
             self.draw_to(self.routes.len() - 1, x, y);
         }
