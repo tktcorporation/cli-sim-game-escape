@@ -1,4 +1,4 @@
-//! 試作 — 触って比べるための小さなゲーム。星を割る放置「星環」、止まらない店の経営「自販機」、放置の「もぐら」、
+//! 試作 — 触って比べるための小さなゲーム。引き返す深さを決める潜水「深淵潜行」、星を割る放置「星環」、止まらない店の経営「自販機」、放置の「もぐら」、
 //! 集めて並べる「星獣」、1回で終わる「掘る」「砂」「花火」。
 //!
 //! どれを育てるか決めるための最小の形で、選ばれたものだけを独立したゲームに
@@ -16,6 +16,7 @@ pub mod mogura;
 pub mod sand;
 pub mod seiju;
 pub mod seikan;
+pub mod shinen;
 mod store;
 pub mod ui;
 
@@ -43,8 +44,10 @@ const PICK_MOGURA: u16 = 4;
 const PICK_SEIJU: u16 = 5;
 const PICK_JIHAN: u16 = 6;
 const PICK_SEIKAN: u16 = 7;
+const PICK_SHINEN: u16 = 8;
 
-const FRESH: [ui::Entry; 3] = [
+const FRESH: [ui::Entry; 4] = [
+    ("深淵潜行", "どこで引き返す？", Color::Rgb(120, 230, 190), PICK_SHINEN),
     ("星環", "狙って、星を割る", Color::Rgb(144, 240, 255), PICK_SEIKAN),
     ("自販機", "止まらない店を、並べて育てる", Color::Rgb(236, 96, 92), PICK_JIHAN),
     ("もぐら", "線を引いて、出かける", Color::Rgb(238, 176, 96), PICK_MOGURA),
@@ -110,6 +113,7 @@ impl ProtoGame {
             PICK_MOGURA => Box::new(mogura::Mogura::open(seed)),
             PICK_JIHAN => Box::new(jihan::Jihan::open(seed)),
             PICK_SEIKAN => Box::new(seikan::Seikan::open(seed)),
+            PICK_SHINEN => Box::new(shinen::Shinen::open(seed)),
             PICK_SEIJU => Box::new(seiju::Seiju::open(seed)),
             _ => return false,
         });
@@ -162,7 +166,7 @@ impl Game for ProtoGame {
         if self.active.is_none() {
             return match event {
                 InputEvent::Click(ClickScope::Game(GameChoice::Proto), id) => self.open(*id),
-                InputEvent::Key(c @ '1'..='7') => self.open(*c as u16 - '0' as u16),
+                InputEvent::Key(c @ '1'..='8') => self.open(*c as u16 - '0' as u16),
                 _ => false,
             };
         }
@@ -207,7 +211,7 @@ impl Game for ProtoGame {
 /// 試作のセーブだけを消す。
 #[cfg(target_arch = "wasm32")]
 pub fn delete_saves() {
-    for key in [dig::SAVE_KEY, sand::SAVE_KEY, hanabi::SAVE_KEY, mogura::SAVE_KEY, seiju::SAVE_KEY, jihan::SAVE_KEY, seikan::SAVE_KEY, jihan::OLD_SAVE_KEY] {
+    for key in [dig::SAVE_KEY, sand::SAVE_KEY, hanabi::SAVE_KEY, mogura::SAVE_KEY, seiju::SAVE_KEY, jihan::SAVE_KEY, seikan::SAVE_KEY, shinen::SAVE_KEY, jihan::OLD_SAVE_KEY] {
         store::remove(key);
     }
 }
