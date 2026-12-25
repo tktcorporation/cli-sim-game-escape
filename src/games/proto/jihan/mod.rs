@@ -1,6 +1,6 @@
 //! 自販機 — 1日5分の放置経営の試作。閉まらない店の棚を並べ、町に台を増やす。
 
-mod art;
+pub(super) mod art;
 pub mod clerk;
 mod codec;
 pub mod goods;

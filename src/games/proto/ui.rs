@@ -90,7 +90,7 @@ pub type Entry = (&'static str, &'static str, Color, u16);
 pub fn render_picker(f: &mut Frame, area: Rect, cs: &mut ClickState, fresh: &[Entry], others: &[Entry]) {
     let body = centered(area, 44);
     text(f, row(area, 1), Line::from(bold("試作", TEXT)), Alignment::Center);
-    let small = 4;
+    let small = 3 * others.len().div_ceil(3) as u16;
     let room = area.height.saturating_sub(3 + small) / fresh.len() as u16;
     let height = room.clamp(3, 8);
     let mut y = area.y + 3;
@@ -106,8 +106,10 @@ pub fn render_picker(f: &mut Frame, area: Rect, cs: &mut ClickState, fresh: &[En
     }
     y += u16::from(y + 1 + small <= area.y + area.height);
     if y + small <= area.y + area.height {
-        for (&(name, _, tone, id), r) in others.iter().zip(split(Rect::new(body.x, y, body.width, small), others.len() as u16)) {
-            button(f, r, cs, id, FAINT, vec![Line::from(bold(name, tone))]);
+        for (line, three) in others.chunks(3).enumerate() {
+            for (&(name, _, tone, id), r) in three.iter().zip(split(Rect::new(body.x, y + line as u16 * 3, body.width, 3), 3)) {
+                button(f, r, cs, id, FAINT, vec![Line::from(bold(name, tone))]);
+            }
         }
     }
 }
