@@ -1,19 +1,12 @@
-//! 星環 — 上空から降る鉱石を公転武装の連射で砕く放置ゲーム。
-//!
-//! 画面下部の核を公転する武装が、上空の広い範囲から漂い降りる鉱石を刈り取り、
-//! 星屑を得る。
-//! 層は撃破条件を満たしたうえで星屑を払って開放する。進むと敵の数・強さ・報酬が
-//! 段で切り替わり、新しい武装と環武装が解放される。
-//! 各武装は弾数・連射・威力を個別に強化できる。
+//! 星環 — 環の砲台で、真ん中の星を芯まで削って割っていく放置ゲーム。
 
-pub mod actions;
+mod codec;
 pub mod logic;
+pub mod planet;
 pub mod render;
-pub mod save;
-pub mod state;
-
 #[cfg(test)]
 mod simulator;
+pub mod sky;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -21,20 +14,31 @@ use std::rc::Rc;
 use ratzilla::ratatui::layout::Rect;
 use ratzilla::ratatui::Frame;
 
+use crate::games::kit::away::Clock;
+use crate::games::kit::{self, store, Stepper, Touch, SECOND};
 use crate::games::{Game, GameChoice};
-use crate::input::{ClickState, InputEvent};
+use crate::input::{ClickScope, ClickState, InputEvent};
+use crate::{dot_field, pointer, sound, BACK_TO_MENU};
+use logic::{Buy, State};
 
-use actions::{
-    ring_for_buy_id, weapon_for_select_id, weapon_stat_for_buy_id, OPEN_LAYER, TAB_ARMORY,
-    TAB_CODEX, TAB_RING, TAB_SCROLL_DOWN, TAB_SCROLL_UP, TAP_STRIKE, WEAPON_NEXT, WEAPON_PREV,
-};
+/// 1〜3 が `BUYS` の並びに対応する。
+pub const BUY: u16 = 1;
+const BUYS: [Buy; 3] = [Buy::Beam, Buy::Bomb, Buy::Power];
 
-const TAB_SCROLL_STEP: i32 = 3;
-use state::{RingUpgrade, StarRingState, Tab, WeaponKind, WeaponStat};
+const SAVE_KEY: &str = "starringe_dig_v1";
+/// これより短い途切れは留守とみなさない (秒)。砲は止まらないので、タブを
+/// 少し離れただけのぶんも削る。
+const MIN_GAP: f64 = 3.0;
+
+#[cfg(target_arch = "wasm32")]
+pub fn delete_save() {
+    store::remove(SAVE_KEY);
+}
 
 pub struct StarRingGame {
-    pub state: StarRingState,
-    save_countdown: u32,
+    state: State,
+    clock: Clock,
+    stepper: Stepper,
 }
 
 impl Default for StarRingGame {
@@ -45,145 +49,48 @@ impl Default for StarRingGame {
 
 impl StarRingGame {
     pub fn new() -> Self {
-        #[allow(unused_mut)]
-        let mut state = StarRingState::new();
-        #[cfg(target_arch = "wasm32")]
-        {
-            save::load_game(&mut state);
-        }
-        Self {
-            state,
-            save_countdown: save::AUTOSAVE_INTERVAL,
+        let (state, clock) = store::load(SAVE_KEY, codec::decode).unwrap_or_else(|| (State::new(kit::seed()), Clock::default()));
+        let mut game = Self { state, clock, stepper: Stepper::default() };
+        game.catch_up();
+        game
+    }
+
+    /// 閉じていた間や、裏に回っていた間のぶんを削る。
+    fn catch_up(&mut self) {
+        if let Some(gap) = self.clock.gap(MIN_GAP) {
+            self.state.away(gap);
+            self.save();
         }
     }
 
-    fn handle_key(&mut self, key: char) -> bool {
+    fn step(&mut self, touch: Touch) {
+        if self.state.clock.is_multiple_of(SECOND / 2) {
+            self.catch_up();
+        }
+        self.state.step(touch);
+        if touch.released || self.state.clock.is_multiple_of(5 * SECOND) {
+            self.save();
+        }
+    }
+
+    fn buy(&mut self, k: usize) {
+        let Some(&what) = BUYS.get(k) else { return };
+        sound::play(if self.state.buy(what) { sound::ENHANCE } else { sound::ERROR });
+        self.save();
+    }
+
+    fn key(&mut self, key: char) -> bool {
         match key {
-            '{' | 'u' | 'U' => {
-                self.state.tab = Tab::Armory;
-                self.state.tab_scroll.set(0);
-                true
-            }
-            '|' | 'r' | 'R' => {
-                self.state.tab = Tab::Ring;
-                self.state.tab_scroll.set(0);
-                true
-            }
-            '}' | 'c' | 'C' => {
-                self.state.tab = Tab::Codex;
-                self.state.tab_scroll.set(0);
-                true
-            }
-            'k' | 'K' => {
-                self.state.scroll_tab(-TAB_SCROLL_STEP);
-                true
-            }
-            'j' | 'J' => {
-                self.state.scroll_tab(TAB_SCROLL_STEP);
-                true
-            }
-            ' ' | 't' | 'T' => {
-                logic::manual_strike(&mut self.state);
-                true
-            }
-            '[' | ',' => {
-                logic::cycle_selected_weapon(&mut self.state, -1);
-                true
-            }
-            ']' | '.' => {
-                logic::cycle_selected_weapon(&mut self.state, 1);
-                true
-            }
-            'a' | 'A' if self.state.tab == Tab::Armory => {
-                let w = self.state.selected_weapon;
-                logic::purchase_weapon_stat(&mut self.state, w, WeaponStat::Count)
-            }
-            's' | 'S' if self.state.tab == Tab::Armory => {
-                let w = self.state.selected_weapon;
-                logic::purchase_weapon_stat(&mut self.state, w, WeaponStat::Rate)
-            }
-            'd' | 'D' if self.state.tab == Tab::Armory => {
-                let w = self.state.selected_weapon;
-                logic::purchase_weapon_stat(&mut self.state, w, WeaponStat::Power)
-            }
-            '1' if self.state.tab == Tab::Armory => {
-                logic::select_weapon(&mut self.state, WeaponKind::Pulse)
-            }
-            '2' if self.state.tab == Tab::Armory => {
-                logic::select_weapon(&mut self.state, WeaponKind::Ray)
-            }
-            '3' if self.state.tab == Tab::Armory => {
-                logic::select_weapon(&mut self.state, WeaponKind::Scatter)
-            }
-            '4' if self.state.tab == Tab::Armory => {
-                logic::select_weapon(&mut self.state, WeaponKind::Arc)
-            }
-            '5' if self.state.tab == Tab::Armory => {
-                logic::select_weapon(&mut self.state, WeaponKind::Nova)
-            }
-            '1' if self.state.tab == Tab::Ring => {
-                logic::purchase_ring_upgrade(&mut self.state, RingUpgrade::Yield)
-            }
-            '2' if self.state.tab == Tab::Ring => {
-                logic::purchase_ring_upgrade(&mut self.state, RingUpgrade::CorePulse)
-            }
-            '!' => logic::unlock_next_layer(&mut self.state),
-            _ => false,
+            '1'..='3' => self.buy(key as usize - '1' as usize),
+            '4'..='6' => self.state.pick(key as usize - '4' as usize),
+            _ => return false,
         }
+        true
     }
 
-    fn handle_click(&mut self, action_id: u16) -> bool {
-        match action_id {
-            TAB_ARMORY => {
-                self.state.tab = Tab::Armory;
-                self.state.tab_scroll.set(0);
-                true
-            }
-            TAB_RING => {
-                self.state.tab = Tab::Ring;
-                self.state.tab_scroll.set(0);
-                true
-            }
-            TAB_CODEX => {
-                self.state.tab = Tab::Codex;
-                self.state.tab_scroll.set(0);
-                true
-            }
-            TAP_STRIKE => {
-                logic::manual_strike(&mut self.state);
-                true
-            }
-            OPEN_LAYER => logic::unlock_next_layer(&mut self.state),
-            TAB_SCROLL_UP => {
-                self.state.scroll_tab(-TAB_SCROLL_STEP);
-                true
-            }
-            TAB_SCROLL_DOWN => {
-                self.state.scroll_tab(TAB_SCROLL_STEP);
-                true
-            }
-            WEAPON_PREV => {
-                logic::cycle_selected_weapon(&mut self.state, -1);
-                true
-            }
-            WEAPON_NEXT => {
-                logic::cycle_selected_weapon(&mut self.state, 1);
-                true
-            }
-            id => {
-                if let Some(w) = weapon_for_select_id(id) {
-                    logic::select_weapon(&mut self.state, w);
-                    true
-                } else if let Some((w, s)) = weapon_stat_for_buy_id(id) {
-                    logic::purchase_weapon_stat(&mut self.state, w, s);
-                    true
-                } else if let Some(kind) = ring_for_buy_id(id) {
-                    logic::purchase_ring_upgrade(&mut self.state, kind);
-                    true
-                } else {
-                    false
-                }
-            }
+    fn save(&self) {
+        if let Some(json) = codec::encode(&self.state, self.clock) {
+            store::save(SAVE_KEY, &json);
         }
     }
 }
@@ -195,101 +102,96 @@ impl Game for StarRingGame {
 
     fn handle_input(&mut self, event: &InputEvent) -> bool {
         match event {
-            InputEvent::Key(c) => self.handle_key(*c),
-            InputEvent::Click(_, id) => self.handle_click(*id),
+            InputEvent::Click(ClickScope::Game(GameChoice::StarRing), id) if *id != BACK_TO_MENU => self.buy(id.wrapping_sub(BUY) as usize),
+            InputEvent::Key(c) => return self.key(*c),
+            _ => return false,
         }
+        true
     }
 
     fn tick(&mut self, delta_ticks: u32) {
-        logic::tick(&mut self.state, delta_ticks);
-        self.save_countdown = self.save_countdown.saturating_sub(delta_ticks);
-        if self.save_countdown == 0 {
-            #[cfg(target_arch = "wasm32")]
-            save::save_game(&self.state);
-            self.save_countdown = save::AUTOSAVE_INTERVAL;
+        self.stepper.tick(delta_ticks);
+    }
+
+    fn set_frame_alpha(&mut self, alpha: f64) {
+        for touch in self.stepper.steps(alpha) {
+            self.step(touch);
         }
     }
 
     fn on_leave(&mut self) {
-        #[cfg(target_arch = "wasm32")]
-        save::save_game(&self.state);
+        self.save();
+        pointer::capture(None);
+        dot_field::hide();
     }
 
     fn render(&self, f: &mut Frame, area: Rect, click_state: &Rc<RefCell<ClickState>>) {
-        render::render(&self.state, f, area, click_state);
+        pointer::capture(render::render(&self.state, f, area, &mut click_state.borrow_mut()));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::ClickScope;
+    use ratzilla::ratatui::{backend::TestBackend, Terminal};
 
-    fn click(id: u16) -> InputEvent {
-        InputEvent::Click(ClickScope::Game(GameChoice::StarRing), id)
+    fn draw(game: &StarRingGame, w: u16, h: u16) -> (String, Rc<RefCell<ClickState>>) {
+        let cs = Rc::new(RefCell::new(ClickState::new()));
+        let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+        t.draw(|f| game.render(f, f.area(), &cs)).unwrap();
+        (crate::tui_inspect::buffer_text(t.backend().buffer()), cs)
+    }
+
+    fn run(game: &mut StarRingGame, steps: u32) {
+        (0..steps).for_each(|_| game.step(Touch::default()));
     }
 
     #[test]
-    fn buy_weapon_stat_via_key() {
-        let mut game = StarRingGame::new();
-        game.state.shards = 1000.0;
-        game.state.tab = Tab::Armory;
-        assert!(game.handle_input(&InputEvent::Key('d')));
-        assert_eq!(
-            game.state.weapon_stat(WeaponKind::Pulse, WeaponStat::Power),
-            1
-        );
+    fn every_moment_draws_at_any_size() {
+        let mut fresh = StarRingGame::new();
+        run(&mut fresh, 300);
+        let mut back = StarRingGame::new();
+        back.state.away(8.0 * 3_600.0);
+        let mut late = StarRingGame::new();
+        late.state.coins = 1e30;
+        (0..60).for_each(|k| late.buy(k % 3));
+        late.state.away(72.0 * 3_600.0);
+        run(&mut late, 90);
+        for (w, h) in [(33, 30), (33, 38), (30, 24), (65, 47), (122, 41), (163, 49), (24, 13), (20, 10), (8, 7), (4, 2), (0, 0)] {
+            for game in [&fresh, &back, &late] {
+                draw(game, w, h);
+            }
+        }
+        assert!(draw(&fresh, 33, 30).0.contains("押して狙う"));
+        assert!(draw(&back, 33, 30).0.contains("8時間ぶり"));
+        assert!(draw(&fresh, 80, 12).0.contains("縦に長い画面で"));
     }
 
     #[test]
-    fn tab_switch_via_click() {
+    fn the_shop_can_be_used_by_tap_and_by_key() {
         let mut game = StarRingGame::new();
-        assert_eq!(game.state.tab, Tab::Armory);
-        game.handle_input(&click(TAB_CODEX));
-        assert_eq!(game.state.tab, Tab::Codex);
-        game.handle_input(&click(TAB_RING));
-        assert_eq!(game.state.tab, Tab::Ring);
-        game.handle_input(&click(TAB_ARMORY));
-        assert_eq!(game.state.tab, Tab::Armory);
+        game.state.coins = 1e6;
+        let (_, cs) = draw(&game, 33, 38);
+        let bought = |g: &StarRingGame| (g.state.count(logic::Gun::Beam), g.state.count(logic::Gun::Bomb), g.state.power);
+        // 3つ並ぶボタンの真ん中の段を、左から順に押す。
+        for x in [5, 16, 27] {
+            let id = cs.borrow().hit_test(x, 35).expect("ボタンがある");
+            game.handle_input(&InputEvent::Click(ClickScope::Game(GameChoice::StarRing), id));
+        }
+        assert_eq!(bought(&game), (2, 1, 1));
+        "123".chars().for_each(|c| assert!(game.handle_input(&InputEvent::Key(c))));
+        assert_eq!(bought(&game), (3, 2, 2));
+        game.handle_input(&InputEvent::Key('6'));
+        assert_eq!(game.state.picked, 2);
     }
 
     #[test]
-    fn strike_via_space() {
+    #[ignore = "人が形を見るための画面の書き出し"]
+    fn dump_starringe() {
         let mut game = StarRingGame::new();
-        game.handle_input(&InputEvent::Key(' '));
-        assert!(game.state.boost_ticks > 0);
-    }
-
-    #[test]
-    fn tick_advances() {
-        let mut game = StarRingGame::new();
-        game.tick(50);
-        assert_eq!(game.state.elapsed_ticks, 50);
-    }
-
-    #[test]
-    fn weapon_cycle_via_brackets() {
-        let mut game = StarRingGame::new();
-        game.state.shards = 1e9;
-        game.state.total_kills = state::Layer::THRESHOLDS[2];
-        assert!(logic::unlock_next_layer(&mut game.state));
-        assert!(logic::unlock_next_layer(&mut game.state));
-        game.state.selected_weapon = WeaponKind::Pulse;
-        game.handle_input(&InputEvent::Key(']'));
-        assert_eq!(game.state.selected_weapon, WeaponKind::Ray);
-    }
-
-    #[test]
-    fn open_layer_via_key_and_click() {
-        let mut game = StarRingGame::new();
-        game.state.total_kills = state::Layer::THRESHOLDS[1];
-        game.state.shards = 1e9;
-        assert!(game.handle_input(&InputEvent::Key('!')));
-        assert_eq!(game.state.layer(), 2);
-
-        game.state.total_kills = state::Layer::THRESHOLDS[2];
-        game.state.shards = 1e9;
-        assert!(game.handle_input(&click(OPEN_LAYER)));
-        assert_eq!(game.state.layer(), 3);
+        run(&mut game, 600);
+        eprintln!("{}\n", draw(&game, 33, 34).0);
+        game.state.away(8.0 * 3_600.0);
+        eprintln!("{}\n", draw(&game, 33, 34).0);
     }
 }

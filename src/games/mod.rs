@@ -48,16 +48,16 @@ pub trait Game {
 
 /// Which game the player has selected (or is choosing).
 ///
-/// セーブの localStorage キーは各ゲームの `save.rs` が持つ。`loopmarch_save` と
-/// `expedition_save_v1` は収録を外したゲームのデータがブラウザに残っている
-/// キーなので、別のゲームに使い回さない。
+/// セーブの localStorage キーは各ゲームの `save.rs` が持つ。`loopmarch_save`・
+/// `expedition_save_v1`・`starringe_save` は、もう読まないデータがブラウザに
+/// 残っているキーなので、使い回さない。
 #[derive(Clone, Debug, PartialEq)]
 pub enum GameChoice {
     Cookie,
     Abyss,
     Metropolis,
     Everlight,
-    /// 星環 — 迫る鉱石を公転砲台で砕く放置ゲーム
+    /// 星環 — 環の砲台で、真ん中の星を芯まで削って割っていく放置ゲーム
     StarRing,
     /// 玉響 — 釘を読んで台を選び、玉の行方に祈るパチンコ
     Pachinko,
