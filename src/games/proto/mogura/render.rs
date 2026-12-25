@@ -11,9 +11,10 @@ use crate::games::proto::away::{short, spell};
 use crate::games::proto::ui::{self, AIR, FAINT, GOLD, GOOD, QUIET, TEXT};
 use crate::input::ClickState;
 
-use super::logic::{Harvest, Job, State, Tool};
+use super::logic::{Desk, Harvest, Job, Rub, State, Tool, CRATE, RUB_H, RUB_W};
+use super::relics::{self, Relic, ART_H, ART_W, RELICS};
 use super::world::{index, riches_color, surface_at, Sight, HOME, SURFACE, W};
-use super::{BUY, COLLECT, SKIPS};
+use super::{BUY, CLIMB, COLLECT, SKIPS};
 
 const HEADER: u16 = 3;
 const FOOTER: u16 = 5;
@@ -21,14 +22,21 @@ const FOOTER: u16 = 5;
 pub fn render(s: &State, f: &mut Frame, area: Rect, cs: &mut ClickState) -> Option<Rect> {
     let area = ui::centered(area, (W / 3) as u16);
     header(s, f, area);
-    let field = Rect::new(area.x, area.y + HEADER, area.width, area.height - HEADER - FOOTER);
+    // ボタンを絵に重ねると指を取り合うので、出す時は絵のほうを縮める。
+    let gate = if s.can_climb() { 3 } else { 0 };
+    let field = Rect::new(area.x, area.y + HEADER, area.width, area.height - HEADER - FOOTER - gate);
     compose(s, field).present(f, field);
+    if gate > 0 {
+        let at = Rect::new(area.x, field.y + field.height, area.width, gate);
+        ui::button(f, at, cs, CLIMB, GOOD, vec![Line::from(ui::bold("▲ 次の山へ", GOOD))]);
+    }
     notices(s, f, field);
-    let foot = Rect::new(area.x, field.y + field.height, area.width, FOOTER);
+    let foot = Rect::new(area.x, field.y + field.height + gate, area.width, FOOTER);
     let controls = Rect::new(foot.x, foot.y, foot.width, FOOTER - 1);
     match &s.harvest {
         Some(h) => {
-            let lines = vec![Line::from(ui::bold(format!("◆ {}", short(h.coins)), GOLD)), Line::from(ui::bold("受け取る", TEXT))];
+            let so_far = h.coins * s.replay().unwrap_or(1.0) as f64;
+            let lines = vec![Line::from(ui::bold(format!("◆ {}", short(so_far)), GOLD)), Line::from(ui::bold("受け取る", TEXT))];
             ui::button(f, controls, cs, COLLECT, GOLD, lines);
         }
         None => tools(s, f, controls, cs),
@@ -43,7 +51,7 @@ fn header(s: &State, f: &mut Frame, area: Rect) {
 
     let mut found = vec![ui::span(" ", QUIET)];
     for sight in Sight::ALL {
-        let known = s.found[sight as usize];
+        let known = s.shows(sight);
         found.push(ui::bold(if known { "◆ " } else { "◇ " }, if known { ui::color(sight.color()) } else { FAINT }));
     }
     ui::text(f, ui::row(area, 1), Line::from(found), Alignment::Left);
@@ -80,8 +88,10 @@ fn tools(s: &State, f: &mut Frame, area: Rect, cs: &mut ClickState) {
 }
 
 fn notices(s: &State, f: &mut Frame, field: Rect) {
-    if let Some(h) = &s.harvest {
-        returned(h, f, field);
+    if let Some(desk) = &s.desk {
+        on_desk(s, desk, f, field);
+    } else if let Some(h) = &s.harvest {
+        returned(s, h, f, field);
     } else if let Some((sight, _)) = s.reveal {
         let y = field.height / 5;
         ui::label(f, field, y, Line::from(ui::bold(sight.name(), ui::color(sight.color()))));
@@ -94,16 +104,38 @@ fn notices(s: &State, f: &mut Frame, field: Rect) {
 }
 
 /// 留守の成果。見つけた物があれば、その名前を一番上に置く。
-fn returned(h: &Harvest, f: &mut Frame, field: Rect) {
+fn returned(s: &State, h: &Harvest, f: &mut Frame, field: Rect) {
+    let done = s.replay().unwrap_or(1.0);
     let mut lines = vec![Line::from(ui::span(format!("{}ぶり", spell(h.secs)), QUIET))];
     if h.meters >= 1.0 {
-        lines.push(Line::from(ui::bold(format!("▼ {:.0}m 掘った", h.meters), GOLD)));
+        lines.push(Line::from(ui::bold(format!("▼ {:.0}m 掘った", h.meters * done), GOLD)));
     }
-    for s in &h.sights {
-        lines.push(Line::from(ui::bold(format!("◆ {}", s.name()), ui::color(s.color()))));
+    for &sight in h.sights.iter().filter(|&&sight| s.shows(sight)) {
+        lines.push(Line::from(ui::bold(format!("◆ {}", sight.name()), ui::color(sight.color()))));
+    }
+    if h.lumps > 0 && done >= 1.0 {
+        lines.push(Line::from(ui::bold(format!("● 土の塊 ×{}", h.lumps), EARTH)));
     }
     for (i, line) in lines.into_iter().enumerate() {
         ui::label(f, field, 1 + i as u16, line);
+    }
+}
+
+const EARTH: ratzilla::ratatui::style::Color = ratzilla::ratatui::style::Color::Rgb(222, 166, 112);
+
+fn on_desk(s: &State, desk: &Desk, f: &mut Frame, field: Rect) {
+    match desk {
+        Desk::Rub(rub) if rub.out > 0 => {
+            let y = ((s.rub_corner().1 as usize + RUB_H) / 6) as u16 + 1;
+            ui::label(f, field, y, Line::from(ui::bold(RELICS[rub.kind].name, TEXT)));
+            let reward = if rub.first { "稼ぎ +5%".to_string() } else { format!("◆ {}", short(s.income() * 600.0)) };
+            ui::label(f, field, y + 1, Line::from(ui::bold(reward, GOLD)));
+        }
+        Desk::Rub(_) => {}
+        Desk::Shelf => {
+            let have = s.relics.iter().filter(|&&r| r).count();
+            ui::label(f, field, 0, Line::from(ui::bold(format!("{have} / {}", relics::COUNT), GOLD)));
+        }
     }
 }
 
@@ -111,7 +143,8 @@ fn compose(s: &State, area: Rect) -> DotField {
     let mut field = DotField::for_area(area);
     let (vw, vh) = (field.width() as i32, field.height() as i32);
     s.view.set((vw as f32, vh as f32));
-    let (cx, cy) = (s.camera.0.round() as i32, s.camera.1.round() as i32);
+    let shake = if s.thump % 4 < 2 { s.thump as i32 / 4 } else { -(s.thump as i32 / 4) };
+    let (cx, cy) = (s.camera.0.round() as i32, s.camera.1.round() as i32 + shake);
     let time = s.clock as f32 / 60.0;
 
     for sy in 0..vh {
@@ -140,7 +173,8 @@ fn compose(s: &State, area: Rect) -> DotField {
     scene.hut();
     for (i, sight) in Sight::ALL.into_iter().enumerate() {
         let (x, y) = s.world.sights[i];
-        if !s.found[i] && s.next_sight() == Some(sight) && !scene.sees(x, y, 0.0) {
+        let next = s.harvest.is_none() && s.next_sight() == Some(sight);
+        if next && !scene.sees(x, y, 0.0) {
             // 画面の外にある時は、その方向の端を光らせる。
             let (ex, ey) = ((x - scene.cx).clamp(0.0, scene.vw), (y - scene.cy).clamp(0.0, scene.vh));
             scene.field.glow(ex, ey, 20.0, sight.color(), 0.55 + 0.25 * (time * 2.4).sin());
@@ -148,9 +182,9 @@ fn compose(s: &State, area: Rect) -> DotField {
         if !scene.sees(x, y, 40.0) {
             continue;
         }
-        if s.found[i] {
+        if s.shows(sight) {
             scene.sight(sight, x, y);
-        } else if s.next_sight() == Some(sight) {
+        } else if next {
             // 次の名所だけは、闇の向こうに気配が見える。
             scene.field.glow(x - scene.cx, y - scene.cy, 24.0, sight.color(), 0.30 + 0.12 * (time * 1.6).sin());
         }
@@ -164,12 +198,134 @@ fn compose(s: &State, area: Rect) -> DotField {
     if s.harvest.is_none() && s.deepest() < 6 && s.routes.is_empty() && !s.drawing() {
         tutor(s, &mut scene);
     }
+    if let Some(r) = s.routes.first().filter(|r| !s.hurried && s.deepest() < 24 && r.ahead.len() > 12 && !s.drawing() && s.urging().is_none()) {
+        press_here(&s.nodes[r.from], &mut scene);
+    }
+    match &s.desk {
+        Some(desk) => {
+            scene.field.dim(0.22);
+            match desk {
+                Desk::Rub(rub) => rubbing(s, rub, &mut scene),
+                Desk::Shelf => shelf(s, &mut scene),
+            }
+            for c in &s.chips {
+                scene.dot(c.x, c.y, c.color.map(|v| v * (0.3 + c.life * 0.9)));
+            }
+        }
+        None => crate_icon(s, &mut scene),
+    }
     field
+}
+
+/// 左上の箱。塊が待っている間は、口からのぞかせて光らせる。
+fn crate_icon(s: &State, scene: &mut Scene) {
+    let (x, y, w, h) = CRATE;
+    let (x, y) = (x + scene.cx, y + scene.cy);
+    let full = !s.bag.is_empty();
+    if full {
+        let beat = 0.5 + 0.5 * (scene.time * 4.0).sin();
+        scene.field.glow(x + w / 2.0 - scene.cx, y + h / 2.0 - scene.cy, 20.0, [1.0, 0.76, 0.40], 0.35 + 0.35 * beat);
+        for k in 0..s.bag.len().min(3) {
+            scene.lump(x + 5.0 + k as f32 * 5.0, y + 5.0 - beat, 3.6);
+        }
+    }
+    let wood = if full || s.relics.iter().any(|&r| r) { [0.72, 0.48, 0.26] } else { [0.36, 0.27, 0.20] };
+    let (right, bottom) = (w as i32 - 1, h as i32 - 1);
+    for iy in 5..=bottom + 1 {
+        for ix in -1..=right + 1 {
+            // 地面の絵から浮かせるため、縁の外側を暗く抜く。
+            let rim = ix < 0 || ix > right || iy < 6 || iy > bottom;
+            let frame = ix < 2 || ix > right - 2 || iy < 8 || iy > bottom - 2;
+            let slat = ix % 4 == 1;
+            let shade = if frame { 1.0 } else if slat { 0.38 } else { 0.66 };
+            if !(rim && full && iy < 6) {
+                scene.dot(x + ix as f32, y + iy as f32, if rim { [0.03, 0.02, 0.02] } else { wood.map(|c: f32| c * shade) });
+            }
+        }
+    }
+}
+
+fn stamp(scene: &mut Scene, relic: &Relic, x: f32, y: f32, scale: usize, tone: impl Fn(Rgb) -> Rgb) {
+    for iy in 0..ART_H * scale {
+        for ix in 0..ART_W * scale {
+            if let Some(c) = relic.at(ix / scale, iy / scale) {
+                scene.dot(x + ix as f32, y + iy as f32, tone(c));
+            }
+        }
+    }
+}
+
+const RUB_SCALE: usize = 3;
+
+fn rubbing(s: &State, rub: &Rub, scene: &mut Scene) {
+    let (left, top) = s.rub_corner();
+    let (x, y) = (left + scene.cx, top + scene.cy);
+    let (ax, ay) = (x + (RUB_W - ART_W * RUB_SCALE) as f32 / 2.0, y + (RUB_H - ART_H * RUB_SCALE) as f32 / 2.0);
+    let middle = (left + RUB_W as f32 / 2.0, top + RUB_H as f32 / 2.0);
+    if rub.out > 0 {
+        let flash = (1.0 - rub.out as f32 / 40.0).max(0.0);
+        scene.field.glow(middle.0, middle.1, 44.0, [1.0, 0.82, 0.42], 0.34 + flash * 0.6 + 0.06 * (scene.time * 3.0).sin());
+        for k in 0..14 {
+            let a = k as f32 / 14.0 * TAU + scene.time * 0.25;
+            for i in 0..5 {
+                let d = 27.0 + i as f32 * 2.4;
+                scene.dot(x + RUB_W as f32 / 2.0 + a.cos() * d, y + RUB_H as f32 / 2.0 + a.sin() * d, [1.0, 0.84, 0.48].map(|c: f32| c * (0.7 - i as f32 * 0.12)));
+            }
+        }
+        stamp(scene, &RELICS[rub.kind], ax, ay, RUB_SCALE, |c| mix(c, [1.0; 3], flash));
+        return;
+    }
+    // 土を落とした跡は暗い布に見せ、出てきた物を浮かび上がらせる。
+    let (cx, cy) = (RUB_W as f32 / 2.0, RUB_H as f32 / 2.0);
+    for (i, &dirt) in rub.dirt.iter().enumerate() {
+        let (ix, iy) = (i % RUB_W, i / RUB_W);
+        if !dirt && ((ix as f32 - cx) / 25.0).hypot((iy as f32 - cy) / 22.5) < 1.0 {
+            scene.dot(x + ix as f32, y + iy as f32, [0.10, 0.08, 0.09]);
+        }
+    }
+    stamp(scene, &RELICS[rub.kind], ax, ay, RUB_SCALE, |c| c);
+    for (i, _) in rub.dirt.iter().enumerate().filter(|(_, d)| **d) {
+        let (ix, iy) = (i % RUB_W, i / RUB_W);
+        let grain = ((ix * 7 + iy * 13 + ix * iy) % 11) as f32 / 11.0;
+        let round = 1.0 - ((ix as f32 - cx * 0.8) / 34.0).hypot((iy as f32 - cy * 0.7) / 32.0) * 0.55;
+        scene.dot(x + ix as f32, y + iy as f32, [0.68, 0.46, 0.29].map(|c| c * (0.66 + 0.34 * grain) * round));
+    }
+    if !rub.touched() {
+        let sweep = (scene.time * 3.2).sin();
+        let (fx, fy) = (x + cx + sweep * 15.0, y + cy + sweep * 5.0);
+        scene.disc(fx, fy, 3.4, |_, _| [0.96, 0.98, 1.0]);
+        scene.field.glow(fx - scene.cx, fy - scene.cy, 10.0, [0.62, 0.92, 1.0], 0.5);
+    }
+}
+
+/// 掘り出し物の棚。段は地層、まだの物は影だけ見せる。
+fn shelf(s: &State, scene: &mut Scene) {
+    let (cols, rows) = (relics::PER_LAYER, relics::COUNT / relics::PER_LAYER);
+    let pitch = ((scene.vh - 10.0) / rows as f32).min(24.0).floor();
+    let wide = (scene.vw / cols as f32).min(24.0).floor();
+    let (x0, y0) = (scene.cx + ((scene.vw - wide * cols as f32) / 2.0).round(), scene.cy + ((scene.vh - pitch * rows as f32) / 2.0).round() + 4.0);
+    for (kind, relic) in RELICS.iter().enumerate() {
+        let (col, row) = (kind % cols, kind / cols);
+        let (x, y) = (x0 + col as f32 * wide, y0 + row as f32 * pitch);
+        if col == 0 {
+            scene.block(x, y + pitch - 4.0, (wide * cols as f32) as i32, 2, riches_color(row).map(|c| c * 0.42));
+        }
+        let (ax, ay) = (x + ((wide - ART_W as f32) / 2.0).floor(), y + pitch - 4.0 - ART_H as f32);
+        if s.relics[kind] {
+            scene.field.glow(ax + 6.0 - scene.cx, ay + 5.0 - scene.cy, 11.0, riches_color(row), 0.14);
+            stamp(scene, relic, ax, ay, 1, |c| c);
+        } else {
+            stamp(scene, relic, ax, ay, 1, |_| [0.13, 0.13, 0.17]);
+        }
+    }
 }
 
 fn sky(t: f32) -> Rgb {
     mix([0.09, 0.20, 0.33], [0.40, 0.40, 0.38], t.clamp(0.0, 1.0)).map(|c| c * 0.8)
 }
+
+/// 蛍の色。
+const FLY: Rgb = [0.80, 1.0, 0.46];
 
 fn riches(s: &State, scene: &mut Scene) {
     let time = scene.time;
@@ -206,6 +362,26 @@ fn riches(s: &State, scene: &mut Scene) {
             }
         }
     }
+    for l in s.world.lumps.iter().filter(|l| !l.taken) {
+        if lit(l.x, l.y) > 0.06 && scene.sees(l.x, l.y, 8.0) {
+            scene.field.glow(l.x - scene.cx, l.y - scene.cy, 11.0, [1.0, 0.72, 0.40], 0.22 + 0.10 * (time * 2.2 + l.x).sin());
+            scene.lump(l.x, l.y, 4.4);
+        }
+    }
+    for &(x, y) in &s.lamps {
+        if scene.sees(x, y, 12.0) {
+            let breath = 0.8 + 0.2 * (time * 1.8 + x).sin();
+            scene.field.glow(x - scene.cx, y - scene.cy, 11.0, FLY, 0.34 * breath);
+            scene.disc(x, y, 1.2, |_, _| FLY.map(|c| c * breath));
+        }
+    }
+    if let Some(f) = &s.fly {
+        let fade = (f.age as f32 / 40.0).min(1.0);
+        let beat = 0.72 + 0.28 * (time * 5.0).sin();
+        scene.field.glow(f.x - scene.cx, f.y - scene.cy, 17.0, FLY, 0.85 * fade * beat);
+        scene.ring(f.x, f.y, 6.0 + 5.0 * (time * 1.1).fract(), FLY.map(|c| c * fade * 0.8 * (1.0 - (time * 1.1).fract())));
+        scene.disc(f.x, f.y, 2.2, |_, _| [0.96, 1.0, 0.80].map(|c| c * fade));
+    }
     for c in &s.carts {
         let n = &s.nodes[c.node];
         let color = riches_color(c.layer);
@@ -216,7 +392,7 @@ fn riches(s: &State, scene: &mut Scene) {
 
 fn lines(s: &State, scene: &mut Scene) {
     let flow = scene.time * 7.0;
-    for n in s.nodes.iter().filter(|n| n.fresh) {
+    for n in s.nodes[..s.shown()].iter().filter(|n| n.fresh) {
         scene.disc(n.x, n.y, 1.2, |_, _| [1.0, 0.72, 0.30].map(|c: f32| c * (0.75 + 0.25 * (flow * 0.6 - n.y * 0.1).sin())));
         scene.field.glow(n.x - scene.cx, n.y - scene.cy, 5.0, [1.0, 0.6, 0.2], 0.10);
     }
@@ -243,7 +419,22 @@ fn lines(s: &State, scene: &mut Scene) {
 }
 
 fn moles(s: &State, scene: &mut Scene) {
-    for (i, m) in s.moles.iter().enumerate() {
+    let shown = s.shown();
+    if s.replay().is_some() {
+        // 留守の道は、先頭の1匹が駆け抜けて見せる。
+        let n = &s.nodes[shown - 1];
+        scene.mole(n.x + (scene.time * 30.0).sin() * 0.8, n.y, if n.x < s.nodes[n.parent].x { -1.0 } else { 1.0 });
+    }
+    if let Some((r, full)) = s.urging() {
+        if let Some(n) = s.routes.get(r).map(|r| &s.nodes[r.from]) {
+            scene.field.glow(n.x - scene.cx, n.y - scene.cy, 12.0 + full * 8.0, [1.0, 0.70, 0.30], 0.3 + 0.5 * full);
+            for i in 0..(full * 30.0) as u32 {
+                let a = i as f32 / 30.0 * TAU - TAU / 4.0;
+                scene.disc(n.x + a.cos() * 9.0, n.y + a.sin() * 9.0, 0.9, |_, _| [1.0, 0.86, 0.48]);
+            }
+        }
+    }
+    for (i, m) in s.moles.iter().enumerate().filter(|(_, m)| m.at < shown) {
         let n = &s.nodes[m.at];
         let work = m.job != Job::Rest && s.harvest.is_none();
         let sway = if work { (scene.time * 14.0 + i as f32 * 1.7).sin() * 0.8 } else { 0.0 };
@@ -269,6 +460,17 @@ fn tutor(s: &State, scene: &mut Scene) {
     let (x, y) = at(t);
     scene.disc(x, y, 3.2, |_, _| [0.96, 0.98, 1.0]);
     scene.field.glow(x - scene.cx, y - scene.cy, 9.0, [0.62, 0.92, 1.0], 0.5);
+}
+
+/// 掘っているもぐらを指で押せることを見せる。
+fn press_here(mole: &super::logic::Node, scene: &mut Scene) {
+    let t = (scene.time * 0.8).fract();
+    let down = if t < 0.3 { 1.0 - t / 0.3 } else { 0.0 };
+    let (x, y) = (mole.x + 1.0 + down * 7.0, mole.y + 3.0 + down * 9.0);
+    if t > 0.3 {
+        scene.ring(mole.x, mole.y, 5.0 + (t - 0.3) * 9.0, [0.62, 0.92, 1.0].map(|c| c * (1.2 - t)));
+    }
+    scene.disc(x, y, 2.6, |_, _| [0.96, 0.98, 1.0]);
 }
 
 /// 世界の座標で描くための筆。
@@ -328,6 +530,13 @@ impl Scene<'_> {
         self.dot(x + facing, y - 1.0, [0.08, 0.06, 0.06]);
         self.dot(x + facing * 3.0, y + 3.0, [0.96, 0.90, 0.80]);
         self.dot(x - facing, y + 3.0, [0.96, 0.90, 0.80]);
+    }
+
+    /// 中身の分からない土の塊。
+    fn lump(&mut self, x: f32, y: f32, r: f32) {
+        self.disc(x, y, r, |dx, dy| [0.80, 0.55, 0.35].map(|c| c * (0.92 - 0.07 * (dx + dy))));
+        self.dot(x - 1.0, y - 1.0, [1.0, 0.84, 0.62]);
+        self.dot(x + 1.0, y + 1.0, [0.42, 0.27, 0.17]);
     }
 
     fn hut(&mut self) {

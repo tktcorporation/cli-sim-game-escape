@@ -6,10 +6,11 @@
 
 use std::cell::Cell;
 
+use super::relics;
 use super::world::{layer_at, surface_at, Sight, World, DOTS_PER_METER, H, HOME, RICHES, SURFACE, W};
 use crate::dot_field::Rgb;
 use crate::games::proto::away::HOUR;
-use crate::games::proto::Touch;
+use crate::games::proto::{Rng, Touch};
 use crate::sound;
 
 pub const STEP: f64 = 1.0 / 60.0;
@@ -24,6 +25,7 @@ pub const TUNNEL: f32 = 3.4;
 const REACH_VEIN: f32 = 9.0;
 const REACH_GEM: f32 = 7.0;
 const REACH_SIGHT: f32 = 17.0;
+const REACH_LUMP: f32 = 10.0;
 /// 線を引き始められる、道からの近さ。
 const GRAB: f32 = 13.0;
 /// 留守の稼ぎが貯まる長さ。
@@ -33,6 +35,21 @@ const AWAY_MAX: f64 = 72.0 * HOUR;
 /// 名所1つごとの稼ぎの倍率。
 const SIGHT_BONUS: f64 = 1.5;
 const HELP: f32 = 0.35;
+/// 掘り出し物1種ごとの稼ぎの上乗せ。
+const RELIC_BONUS: f64 = 0.05;
+/// 山を1つ越えるごとの、稼ぎと掘る速さの倍率。
+const MOUNTAIN_BONUS: f64 = 2.0;
+/// もぐらを押し続けて力が溜まるまで。
+pub const URGE_STEPS: u32 = 50;
+/// 溜めた一掘りで進む、ふだんの何秒ぶんか。柔らかい土では点の数で頭打ちにする。
+const HEAVE_SECS: f32 = 5.0;
+const HEAVE_NODES: usize = 4;
+/// 蛍に指が届く近さと、灯した時に照らす広さ。
+const REACH_FLY: f32 = 14.0;
+pub const FLARE: f32 = 46.0;
+const FLY_LIFE: u32 = 660;
+/// 留守の掘り進みを見せ終えるまでの、おおよその長さ。
+const REPLAY_STEPS: f32 = 200.0;
 /// 触らなくなってから、掘っている所を映しに行くまで。
 const FOLLOW_AFTER: u32 = 150;
 
@@ -110,12 +127,55 @@ pub struct Chip {
 }
 
 /// 留守の成果。受け取るまで画面に出しておく。
+///
+/// 掘った道は `from` 番目の点から順に、早回しで見せる。結果はもう決まっていて、
+/// 隠してある地面を少しずつ開けていくだけなので、途中で受け取っても変わらない。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Harvest {
     pub secs: f64,
     pub coins: f64,
     pub meters: f32,
     pub sights: Vec<Sight>,
+    pub lumps: usize,
+    from: usize,
+    seen: f32,
+    pause: u32,
+    /// まだ見せていない名所。
+    hidden: Vec<Sight>,
+}
+
+/// 闇をただよう光。触れるとその場に灯り、まわりの地面が見えるようになる。
+pub struct Fly {
+    pub x: f32,
+    pub y: f32,
+    pub age: u32,
+    drift: f32,
+}
+
+pub const RUB_W: usize = 54;
+pub const RUB_H: usize = 48;
+
+/// こすって土を落としている掘り出し物。
+pub struct Rub {
+    pub kind: usize,
+    pub dirt: Vec<bool>,
+    total: usize,
+    /// 出てきてからのステップ数。
+    pub out: u32,
+    /// 初めて見つけた種類か。
+    pub first: bool,
+}
+
+impl Rub {
+    pub fn touched(&self) -> bool {
+        self.dirt.iter().filter(|&&d| d).count() < self.total
+    }
+}
+
+/// 地面の上に重ねて開いている物。
+pub enum Desk {
+    Rub(Rub),
+    Shelf,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -124,6 +184,8 @@ enum Hand {
     /// 線を引いている (道の番号)。
     Draw(usize),
     Pan { x: f32, y: f32, cam: (f32, f32), moved: bool },
+    /// 掘っているもぐらを押して急かしている (線の番号, 溜めたステップ)。
+    Urge(usize, u32),
 }
 
 pub struct State {
@@ -137,6 +199,21 @@ pub struct State {
     pub coins: f64,
     pub levels: [u8; 3],
     pub found: [bool; 6],
+    /// いくつめの山か (0 から)。
+    pub mountain: u32,
+    /// 持ち帰って、まだこすっていない塊 (掘り出し物の番号)。
+    pub bag: Vec<usize>,
+    pub relics: [bool; relics::COUNT],
+    pub desk: Option<Desk>,
+    pub fly: Option<Fly>,
+    /// 蛍を灯した所。
+    pub lamps: Vec<(f32, f32)>,
+    /// もぐらを急かしたことがあるか。まだなら、押す所を指で見せる。
+    pub hurried: bool,
+    /// 一掘りの揺れの残り。
+    pub thump: u32,
+    next_fly: u32,
+    rng: Rng,
     pub harvest: Option<Harvest>,
     /// 名所を見つけた演出 (名所, 経過ステップ)。
     pub reveal: Option<(Sight, u32)>,
@@ -151,9 +228,23 @@ pub struct State {
 
 impl State {
     pub fn new(seed: u32) -> Self {
+        Self::on_mountain(seed, 0)
+    }
+
+    pub fn on_mountain(seed: u32, mountain: u32) -> Self {
         let mut s = Self {
             seed,
-            world: World::generate(seed),
+            mountain,
+            world: World::generate(seed, mountain),
+            bag: Vec::new(),
+            relics: [false; relics::COUNT],
+            desk: None,
+            fly: None,
+            lamps: Vec::new(),
+            hurried: false,
+            thump: 0,
+            next_fly: 420,
+            rng: Rng::new(seed ^ 0x5EED),
             nodes: vec![Node { x: HOME.0, y: HOME.1, parent: 0, fresh: false }],
             routes: Vec::new(),
             moles: Vec::new(),
@@ -182,19 +273,10 @@ impl State {
 
     /// 読み込んだ道や強化の段数から、明かりとつながりを作り直す。
     pub fn refresh(&mut self) {
-        self.world.lit.fill(0.0);
-        let reach = self.sight_radius();
         for i in 0..self.nodes.len() {
-            let (x, y) = (self.nodes[i].x, self.nodes[i].y);
-            self.world.carve(x, y, TUNNEL);
-            self.world.light(x, y, reach);
             self.touch_down(i);
         }
-        for i in 0..6 {
-            if self.found[i] {
-                self.open_sight(i);
-            }
-        }
+        self.repaint();
         while self.moles.len() < self.mole_count() {
             self.moles.push(Mole { job: Job::Rest, at: 0, path: Vec::new(), facing: 1.0 });
         }
@@ -202,6 +284,47 @@ impl State {
         for m in 0..self.moles.len() {
             self.moles[m].at = self.workplace(m);
         }
+    }
+
+    /// 見せてよい道だけで、掘れた所と明かりを塗り直す。
+    fn repaint(&mut self) {
+        self.world.dug.fill(false);
+        self.world.lit.fill(0.0);
+        for i in 0..self.shown() {
+            self.open_node(i);
+        }
+        for i in 0..6 {
+            if self.shows(Sight::ALL[i]) {
+                self.open_sight(i);
+            }
+        }
+        for i in 0..self.lamps.len() {
+            let (x, y) = self.lamps[i];
+            self.world.light(x, y, FLARE);
+        }
+    }
+
+    fn open_node(&mut self, i: usize) {
+        let (x, y) = (self.nodes[i].x, self.nodes[i].y);
+        let reach = self.sight_radius();
+        self.world.carve(x, y, TUNNEL);
+        self.world.light(x, y, reach);
+    }
+
+    /// 画面に見せてよい道の点の数。留守の道は早回しが追いつくまで隠す。
+    pub fn shown(&self) -> usize {
+        self.harvest.as_ref().map_or(self.nodes.len(), |h| (h.from + h.seen as usize).min(self.nodes.len()))
+    }
+
+    pub fn shows(&self, sight: Sight) -> bool {
+        self.found[sight as usize] && self.harvest.as_ref().is_none_or(|h| !h.hidden.contains(&sight))
+    }
+
+    /// 留守の道を見せている途中なら、その進み具合 (0..1)。
+    pub fn replay(&self) -> Option<f32> {
+        let h = self.harvest.as_ref()?;
+        let total = self.nodes.len() - h.from;
+        (h.seen < total as f32).then(|| h.seen / total as f32)
     }
 
     pub fn mole_count(&self) -> usize {
@@ -223,7 +346,7 @@ impl State {
     }
 
     fn claw(&self) -> f32 {
-        5.2 * 1.3_f32.powi(self.levels[Tool::Claw as usize] as i32)
+        5.2 * 1.3_f32.powi(self.levels[Tool::Claw as usize] as i32) * (MOUNTAIN_BONUS as f32).powi(self.mountain as i32)
     }
 
     pub fn cost(&self, tool: Tool) -> Option<f64> {
@@ -240,7 +363,7 @@ impl State {
     }
 
     pub fn buy(&mut self, tool: Tool) -> bool {
-        let Some(cost) = self.cost(tool).filter(|&c| c <= self.coins) else { return false };
+        let Some(cost) = self.cost(tool).filter(|&c| c <= self.coins && self.harvest.is_none()) else { return false };
         self.coins -= cost;
         self.levels[tool as usize] += 1;
         match tool {
@@ -262,7 +385,7 @@ impl State {
     }
 
     pub fn deepest(&self) -> i32 {
-        self.nodes.iter().map(|n| self.depth_m(n.y)).max().unwrap_or(0)
+        self.nodes[..self.shown()].iter().map(|n| self.depth_m(n.y)).max().unwrap_or(0)
     }
 
     pub fn next_sight(&self) -> Option<Sight> {
@@ -270,7 +393,8 @@ impl State {
     }
 
     fn bonus(&self) -> f64 {
-        SIGHT_BONUS.powi(self.found.iter().filter(|&&f| f).count() as i32)
+        let relics = self.relics.iter().filter(|&&r| r).count();
+        SIGHT_BONUS.powi(self.found.iter().filter(|&&f| f).count() as i32) * (1.0 + RELIC_BONUS * relics as f64) * MOUNTAIN_BONUS.powi(self.mountain as i32)
     }
 
     fn vein_income(&self, v: usize) -> f64 {
@@ -340,7 +464,7 @@ impl State {
         while r < self.routes.len() {
             let crew = self.moles.iter().filter(|m| m.job == Job::Dig(r)).count();
             if crew > 0 {
-                self.dig(r, dt as f32 * self.power(crew));
+                self.dig(r, dt as f32 * self.power(crew), usize::MAX);
             }
             if self.routes[r].ahead.is_empty() && self.hand != Hand::Draw(r) {
                 self.drop_route(r);
@@ -351,8 +475,9 @@ impl State {
         earned
     }
 
-    fn dig(&mut self, r: usize, mut push: f32) {
-        while let Some(&(x, y)) = self.routes[r].ahead.first() {
+    fn dig(&mut self, r: usize, mut push: f32, most: usize) {
+        for _ in 0..most {
+            let Some(&(x, y)) = self.routes[r].ahead.first() else { return };
             // 体のすぐ先の土で硬さを測る。体の下はもう掘れている。
             let from = &self.nodes[self.routes[r].from];
             let (dx, dy) = (x - from.x, y - from.y);
@@ -392,6 +517,8 @@ impl State {
         self.hand = match self.hand {
             Hand::Draw(d) if d == r => Hand::Idle,
             Hand::Draw(d) if d > r => Hand::Draw(d - 1),
+            Hand::Urge(d, _) if d == r => Hand::Idle,
+            Hand::Urge(d, n) if d > r => Hand::Urge(d - 1, n),
             h => h,
         };
         for m in &mut self.moles {
@@ -408,9 +535,7 @@ impl State {
     fn extend(&mut self, parent: usize, x: f32, y: f32) -> usize {
         self.nodes.push(Node { x, y, parent, fresh: false });
         let at = self.nodes.len() - 1;
-        self.world.carve(x, y, TUNNEL);
-        let reach = self.sight_radius();
-        self.world.light(x, y, reach);
+        self.open_node(at);
         if self.touch_down(at) {
             self.assign();
         }
@@ -438,6 +563,16 @@ impl State {
             self.coins += RICHES[layer] * 25.0;
             self.burst(gx, gy, super::world::riches_color(layer), 14);
             self.say(sound::EMBER);
+        }
+        for i in 0..self.world.lumps.len() {
+            let l = &mut self.world.lumps[i];
+            if !l.taken && (l.x - x).hypot(l.y - y) < REACH_LUMP {
+                l.taken = true;
+                let (lx, ly, kind) = (l.x, l.y, l.kind);
+                self.bag.push(kind);
+                self.burst(lx, ly, [0.80, 0.58, 0.38], 22);
+                self.say(sound::ENHANCE);
+            }
         }
         for i in 0..6 {
             let (sx, sy) = self.world.sights[i];
@@ -472,8 +607,7 @@ impl State {
             let v = 0.35 + 0.9 * ((i * 7 % 11) as f32 / 11.0);
             self.chips.push(Chip { x, y, vx: a.cos() * v, vy: a.sin() * v - 0.35, life: 1.0, color });
         }
-        let extra = self.chips.len().saturating_sub(240);
-        self.chips.drain(..extra);
+        self.trim_chips();
     }
 
     /// 留守を過ごす。稼ぎは `HEAP_SECS` ぶんで頭打ち、掘るほうは線が尽きるまで続く。
@@ -483,7 +617,7 @@ impl State {
         }
         self.hand = Hand::Idle;
         self.quiet = true;
-        let (before, purse, had) = (self.nodes.len(), self.coins, self.found);
+        let (before, purse, had, bag) = (self.nodes.len(), self.coins, self.found, self.bag.len());
         let mut heap = 0.0;
         let total = secs.min(AWAY_MAX);
         let mut t = 0.0;
@@ -508,9 +642,75 @@ impl State {
         h.secs += secs;
         h.coins += heap;
         h.meters += (self.nodes.len() - before) as f32 * GAP / DOTS_PER_METER as f32;
+        h.lumps += self.bag.len() - bag;
         h.sights.extend(Sight::ALL.into_iter().filter(|&s| self.found[s as usize] && !had[s as usize]));
+        // 受け取らずにまた出かけたら、最初の留守からまとめて見せる。
+        if h.from == 0 {
+            h.from = before;
+        }
+        (h.seen, h.pause, h.hidden) = (0.0, 40, h.sights.clone());
         self.harvest = Some(h);
+        self.fly = None;
+        self.next_fly = 150;
+        self.repaint();
         self.resume();
+    }
+
+    /// 留守の道を1ステップぶん先まで見せる。名所に着いたら少し立ち止まる。
+    fn play_back(&mut self) {
+        let len = self.nodes.len();
+        let Some(h) = &mut self.harvest else { return };
+        let from = h.from;
+        if h.seen >= (len - from) as f32 {
+            return;
+        }
+        if h.pause > 0 {
+            h.pause -= 1;
+            return;
+        }
+        let was = from + h.seen as usize;
+        h.seen += ((len - from) as f32 / REPLAY_STEPS).max(0.25);
+        let now = self.shown();
+        for i in was..now {
+            let i = (i + 1).min(len - 1);
+            self.open_node(i);
+            let (x, y) = (self.nodes[i].x, self.nodes[i].y);
+            self.scatter(x, y, 2);
+            let met = self.harvest.as_ref().and_then(|h| {
+                let near = |s: Sight| (self.world.sights[s as usize].0 - x).hypot(self.world.sights[s as usize].1 - y) < REACH_SIGHT;
+                h.hidden.iter().position(|&s| near(s))
+            });
+            if let Some((p, h)) = met.zip(self.harvest.as_mut()) {
+                let sight = h.hidden.remove(p);
+                h.pause = 55;
+                self.unveil(sight);
+            }
+        }
+        if self.clock.is_multiple_of(6) {
+            sound::play(sound::EMBER);
+        }
+    }
+
+    fn unveil(&mut self, sight: Sight) {
+        let (x, y) = self.world.sights[sight as usize];
+        self.open_sight(sight as usize);
+        self.burst(x, y, sight.color(), 60);
+        self.say(sound::VICTORY);
+    }
+
+    /// 掘った土を散らす。
+    fn scatter(&mut self, x: f32, y: f32, n: u32) {
+        let shade = super::world::index(x as i32, y as i32).map_or([0.4; 3], |i| self.world.shade[i]);
+        for _ in 0..n {
+            let (vx, vy) = (self.rng.range(-0.6, 0.6), self.rng.range(-0.7, -0.1));
+            self.chips.push(Chip { x, y, vx, vy, life: 0.7, color: shade.map(|c| c * 1.7) });
+        }
+        self.trim_chips();
+    }
+
+    fn trim_chips(&mut self) {
+        let extra = self.chips.len().saturating_sub(240);
+        self.chips.drain(..extra);
     }
 
     /// 戻ってきた時の構え。もぐらは持ち場に着き、画面は掘っている所を映す。
@@ -520,7 +720,7 @@ impl State {
             self.moles[m].path.clear();
         }
         self.hands_off = FOLLOW_AFTER;
-        let deepest = self.nodes.iter().max_by(|a, b| a.y.total_cmp(&b.y)).map(|n| (n.x, n.y));
+        let deepest = self.nodes[..self.shown()].iter().max_by(|a, b| a.y.total_cmp(&b.y)).map(|n| (n.x, n.y));
         if let Some((x, y)) = self.spotlight().or(deepest) {
             self.camera = self.centered(x, y);
         }
@@ -528,6 +728,7 @@ impl State {
 
     pub fn collect(&mut self) -> bool {
         let Some(h) = self.harvest.take() else { return false };
+        self.repaint();
         self.coins += h.coins;
         for n in &mut self.nodes {
             n.fresh = false;
@@ -543,12 +744,192 @@ impl State {
     /// 1/60 秒進める。
     pub fn step(&mut self, touch: Touch) {
         self.clock = self.clock.wrapping_add(1);
-        self.handle(touch);
+        if self.desk.is_some() {
+            self.tend(touch);
+        } else {
+            self.handle(touch);
+        }
         if self.harvest.is_none() {
             self.coins += self.work(STEP);
+            self.wander();
+        } else {
+            self.play_back();
         }
+        self.thump = self.thump.saturating_sub(1);
         self.animate();
         self.aim_camera();
+    }
+
+    // ── 蛍 ────────────────────────────────────────────────
+
+    /// 掘っている先の闇に、ときどき蛍が迷い込む。
+    fn wander(&mut self) {
+        if let Some(f) = &mut self.fly {
+            f.age += 1;
+            let t = f.age as f32;
+            f.x += f.drift + (t * 0.05).sin() * 0.16;
+            f.y += (t * 0.037).cos() * 0.14;
+            if f.age > FLY_LIFE || f.x < -4.0 || f.x > W as f32 + 4.0 {
+                self.fly = None;
+            }
+            return;
+        }
+        self.next_fly = self.next_fly.saturating_sub(1);
+        if self.next_fly > 0 || self.deepest() < 6 {
+            return;
+        }
+        let (vw, vh) = self.view.get();
+        for _ in 0..12 {
+            let x = self.camera.0.max(0.0) + self.rng.range(0.15, 0.85) * vw.min(W as f32);
+            let y = self.camera.1 + self.rng.range(0.30, 0.85) * vh;
+            let dark = super::world::index(x as i32, y as i32).is_some_and(|i| self.world.hardness[i] > 0.0 && self.world.lit[i] < 0.15);
+            if dark {
+                let drift = if x < W as f32 / 2.0 { 0.10 } else { -0.10 };
+                self.fly = Some(Fly { x, y, age: 0, drift });
+                break;
+            }
+        }
+        self.next_fly = 1200 + self.rng.below(900) as u32;
+    }
+
+    /// 蛍を灯す。まわりの地面が見えたままになり、お礼に少し稼げる。
+    fn flare(&mut self, x: f32, y: f32) {
+        self.fly = None;
+        self.lamps.push((x, y));
+        self.world.light(x, y, FLARE);
+        self.coins += (self.income() * 60.0).max(10.0);
+        self.burst(x, y, [0.80, 1.0, 0.46], 40);
+        self.say(sound::LEVEL_UP);
+    }
+
+    // ── 急かす ────────────────────────────────────────────
+
+    /// 溜めた力で一息に掘る。
+    fn heave(&mut self, r: usize) {
+        let crew = self.moles.iter().filter(|m| m.job == Job::Dig(r)).count().max(1);
+        self.dig(r, HEAVE_SECS * self.power(crew), HEAVE_NODES);
+        let at = self.routes[r].from;
+        let (x, y) = (self.nodes[at].x, self.nodes[at].y);
+        self.scatter(x, y, 16);
+        self.thump = 9;
+        self.hurried = true;
+        self.say(sound::DAMAGE);
+    }
+
+    // ── 掘り出し物 ────────────────────────────────────────
+
+    /// 塊があればこすり始め、無ければ棚を開く。
+    pub fn open_desk(&mut self) {
+        self.desk = Some(match self.bag.first() {
+            Some(&kind) => {
+                let mut dirt = vec![false; RUB_W * RUB_H];
+                let (cx, cy) = (RUB_W as f32 / 2.0, RUB_H as f32 / 2.0);
+                for (i, d) in dirt.iter_mut().enumerate() {
+                    let (x, y) = ((i % RUB_W) as f32 - cx + 0.5, (i / RUB_W) as f32 - cy + 0.5);
+                    let a = y.atan2(x);
+                    let lump = 1.0 + 0.05 * (a * 3.0 + kind as f32).sin() + 0.04 * (a * 7.0).cos();
+                    *d = (x / 25.0).hypot(y / 22.5) < lump;
+                }
+                let total = dirt.iter().filter(|&&d| d).count();
+                Desk::Rub(Rub { kind, dirt, total, out: 0, first: !self.relics[kind] })
+            }
+            None => Desk::Shelf,
+        });
+        self.say(sound::SELECT);
+    }
+
+    /// こすり面の左上 (画面の点)。
+    pub fn rub_corner(&self) -> (f32, f32) {
+        let (vw, vh) = self.view.get();
+        (((vw - RUB_W as f32) / 2.0).round(), ((vh - RUB_H as f32) * 0.42).round())
+    }
+
+    fn tend(&mut self, touch: Touch) {
+        let (vw, vh) = self.view.get();
+        let (left, top) = self.rub_corner();
+        let clock = self.clock;
+        let Some(Desk::Rub(rub)) = &mut self.desk else {
+            if touch.pressed {
+                self.desk = None;
+                self.say(sound::CLICK);
+            }
+            return;
+        };
+        if rub.out > 0 {
+            rub.out += 1;
+            if rub.out > 45 && touch.pressed {
+                self.bag.remove(0);
+                self.open_desk();
+            }
+            return;
+        }
+        if !touch.down {
+            return;
+        }
+        let (x, y) = (touch.x * vw - left, touch.y * vh - top);
+        let outside = x < -6.0 || y < -6.0 || x > RUB_W as f32 + 6.0 || y > RUB_H as f32 + 6.0;
+        if touch.pressed && outside {
+            // 続きはまた今度。塊は箱に残る。
+            self.desk = None;
+            return;
+        }
+        let mut fell = 0;
+        for iy in -7i32..=7 {
+            for ix in -7i32..=7 {
+                let (dx, dy) = (x as i32 + ix, y as i32 + iy);
+                if ix * ix + iy * iy <= 44 && (0..RUB_W as i32).contains(&dx) && (0..RUB_H as i32).contains(&dy) {
+                    let d = &mut rub.dirt[dy as usize * RUB_W + dx as usize];
+                    fell += u32::from(std::mem::take(d));
+                }
+            }
+        }
+        let left_over = rub.dirt.iter().filter(|&&d| d).count();
+        let done = left_over * 100 < rub.total * 34;
+        if done {
+            rub.dirt.fill(false);
+            rub.out = 1;
+            self.relics[rub.kind] = true;
+            // もう持っている物は、10分ぶんの稼ぎに替わる。
+            if !rub.first {
+                self.coins += self.income() * 600.0;
+            }
+        }
+        // 破片は世界の座標で飛ぶので、画面の位置から戻す。
+        let (wx, wy) = (x + left + self.camera.0, y + top + self.camera.1);
+        if fell > 0 {
+            for _ in 0..(fell / 12 + 1).min(5) {
+                let (vx, vy) = (self.rng.range(-0.8, 0.8), self.rng.range(-0.9, 0.1));
+                self.chips.push(Chip { x: wx, y: wy, vx, vy, life: 0.9, color: [0.72, 0.50, 0.32] });
+            }
+            self.trim_chips();
+            if clock.is_multiple_of(5) {
+                self.say(sound::DRILL);
+            }
+        }
+        if done {
+            self.burst(vw / 2.0 + self.camera.0, top + RUB_H as f32 / 2.0 + self.camera.1, [1.0, 0.86, 0.46], 70);
+            self.say(sound::VICTORY);
+        }
+    }
+
+    // ── 次の山 ────────────────────────────────────────────
+
+    pub fn can_climb(&self) -> bool {
+        self.next_sight().is_none() && self.harvest.is_none() && self.reveal.is_none() && self.desk.is_none()
+    }
+
+    /// 掘り出し物だけを持って、次の山へ移る。
+    pub fn climb(&mut self) -> bool {
+        if !self.can_climb() {
+            return false;
+        }
+        let mut next = Self::on_mountain(self.rng.roll(), self.mountain + 1);
+        next.relics = self.relics;
+        next.bag = std::mem::take(&mut self.bag);
+        next.view = self.view.clone();
+        *self = next;
+        sound::play(sound::FLOOR_CLEAR);
+        true
     }
 
     // ── 指 ────────────────────────────────────────────────
@@ -558,9 +939,19 @@ impl State {
         let (sx, sy) = (touch.x * vw, touch.y * vh);
         let (x, y) = (sx + self.camera.0, sy + self.camera.1);
         self.hands_off = if touch.down { 0 } else { self.hands_off.saturating_add(1) };
+        if touch.pressed && on_crate(sx, sy) {
+            self.open_desk();
+            return;
+        }
         if touch.pressed {
-            self.hand = match self.grab(x, y) {
-                Some(r) => Hand::Draw(r),
+            if let Some(f) = self.fly.as_ref().filter(|f| (f.x - x).hypot(f.y - y) < REACH_FLY) {
+                let (fx, fy) = (f.x, f.y);
+                self.flare(fx, fy);
+                self.hand = Hand::Idle;
+                return;
+            }
+            self.hand = match self.urged(x, y).map(|r| Hand::Urge(r, 0)).or_else(|| self.grab(x, y).map(Hand::Draw)) {
+                Some(hand) => hand,
                 None => Hand::Pan { x: sx, y: sy, cam: self.camera, moved: false },
             };
         }
@@ -583,6 +974,12 @@ impl State {
                     self.clamp_camera();
                 }
             }
+            Hand::Urge(r, n) if touch.down => {
+                self.hand = Hand::Urge(r, (n + 1) % URGE_STEPS);
+                if n + 1 == URGE_STEPS {
+                    self.heave(r);
+                }
+            }
             _ => {}
         }
         if touch.released {
@@ -593,6 +990,23 @@ impl State {
                 }
             }
             self.hand = Hand::Idle;
+        }
+    }
+
+    /// 掘っているもぐらに触れたなら、その線の番号。線の先のほうが近ければ引くのを優先する。
+    fn urged(&self, x: f32, y: f32) -> Option<usize> {
+        self.routes.iter().position(|r| {
+            let mole = &self.nodes[r.from];
+            let d = (mole.x - x).hypot(mole.y - y);
+            r.ahead.last().is_some_and(|tip| d < 10.0 && d < (tip.0 - x).hypot(tip.1 - y))
+        })
+    }
+
+    /// 急かしているもぐらの溜まり具合 (線の番号, 0..1)。
+    pub fn urging(&self) -> Option<(usize, f32)> {
+        match self.hand {
+            Hand::Urge(r, n) => Some((r, n as f32 / URGE_STEPS as f32)),
+            _ => None,
         }
     }
 
@@ -676,10 +1090,16 @@ impl State {
         if let Some((s, _)) = self.reveal {
             return Some(self.world.sights[s as usize]);
         }
-        if let Some(&s) = self.harvest.as_ref().and_then(|h| h.sights.last()) {
-            return Some(self.world.sights[s as usize]);
+        if let Some(h) = &self.harvest {
+            // 名所に着いた時と見せ終えた後は名所を、掘っている間は一番深い所を映す。
+            let met = h.sights.iter().rev().find(|s| !h.hidden.contains(s)).filter(|_| h.pause > 0 || self.replay().is_none());
+            if let Some(&s) = met {
+                return Some(self.world.sights[s as usize]);
+            }
+            let shown = &self.nodes[h.from.min(self.nodes.len() - 1)..self.shown().max(h.from + 1).min(self.nodes.len())];
+            return shown.iter().max_by(|a, b| a.y.total_cmp(&b.y)).map(|n| (n.x, n.y));
         }
-        let node = self.routes.last().map(|r| r.from).or_else(|| (self.harvest.is_some()).then(|| self.nodes.len() - 1))?;
+        let node = self.routes.last().map(|r| r.from)?;
         Some((self.nodes[node].x, self.nodes[node].y))
     }
 
@@ -689,11 +1109,12 @@ impl State {
     }
 
     fn aim_camera(&mut self) {
-        let wanted = self.reveal.is_some() || self.hands_off > FOLLOW_AFTER;
+        let wanted = self.reveal.is_some() || self.replay().is_some() || self.hands_off > FOLLOW_AFTER;
         if let Some((x, y)) = self.spotlight().filter(|_| wanted && self.hand == Hand::Idle) {
             let (tx, ty) = self.centered(x, y);
-            self.camera.0 += (tx - self.camera.0) * 0.06;
-            self.camera.1 += (ty - self.camera.1) * 0.06;
+            let pull = if self.replay().is_some() { 0.12 } else { 0.06 };
+            self.camera.0 += (tx - self.camera.0) * pull;
+            self.camera.1 += (ty - self.camera.1) * pull;
         }
         self.clamp_camera();
     }
@@ -767,6 +1188,13 @@ impl State {
     pub fn layer_of(&self, node: usize) -> usize {
         layer_at(self.nodes[node].y)
     }
+}
+
+/// 掘り出し物の箱。画面の左上に置き、触れると開く。
+pub const CRATE: (f32, f32, f32, f32) = (3.0, 3.0, 19.0, 17.0);
+
+fn on_crate(x: f32, y: f32) -> bool {
+    x < CRATE.0 + CRATE.2 + 4.0 && y < CRATE.1 + CRATE.3 + 4.0
 }
 
 /// 道の上を `from` から `to` へ行く順路。後ろから取り出して歩く。

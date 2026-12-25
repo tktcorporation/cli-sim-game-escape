@@ -1,5 +1,6 @@
 //! もぐら — 地面の生成。同じ種からは同じ地面ができる。
 
+use super::relics;
 use crate::dot_field::{mix, Rgb};
 use crate::games::proto::Rng;
 
@@ -80,6 +81,15 @@ pub struct Gem {
     pub taken: bool,
 }
 
+/// 土の塊。中身はこするまで分からない。
+pub struct Lump {
+    pub x: f32,
+    pub y: f32,
+    /// 掘り出し物の番号。
+    pub kind: usize,
+    pub taken: bool,
+}
+
 pub struct World {
     pub hardness: Vec<f32>,
     pub shade: Vec<Rgb>,
@@ -88,6 +98,7 @@ pub struct World {
     pub lit: Vec<f32>,
     pub veins: Vec<Vein>,
     pub gems: Vec<Gem>,
+    pub lumps: Vec<Lump>,
     pub sights: [(f32, f32); 6],
 }
 
@@ -134,8 +145,50 @@ fn vein(rng: &mut Rng, x: f32, y: f32) -> Vein {
     Vein { x, y, layer: layer_at(y), blobs, node: None }
 }
 
+/// 山ごとに土の色を回し、違う山に来たことがひと目で分かるようにする。
+fn tint([r, g, b]: Rgb, mountain: u32) -> Rgb {
+    match mountain % 3 {
+        0 => [r, g, b],
+        1 => [g * 0.9, b * 0.9 + 0.06, r],
+        _ => [r * 0.6 + b * 0.5, g, g * 0.5 + r * 0.3],
+    }
+}
+
+/// 地層ごとに2つずつ埋める。山が変わると残り半分の種類が出る。
+fn lumps(rng: &mut Rng, mountain: u32, sights: &[(f32, f32); 6], clear: &impl Fn(f32, f32) -> bool) -> Vec<Lump> {
+    // 名所から名所へまっすぐ掘った時の x。塊はその左右に散らし、寄り道すれば拾える所へ置く。
+    let path = |y: f32| {
+        let below = sights.iter().position(|s| s.1 >= y).unwrap_or(5);
+        let (a, b) = (if below == 0 { HOME } else { sights[below - 1] }, sights[below]);
+        a.0 + (b.0 - a.0) * ((y - a.1) / (b.1 - a.1)).clamp(0.0, 1.0)
+    };
+    let mut out = Vec::new();
+    for layer in 0..6 {
+        let top = if layer == 0 { 11 } else { LAYER_BOTTOM[layer - 1] + 3 } as f32;
+        let bottom = LAYER_BOTTOM[layer].min(238) as f32 - 3.0;
+        for half in 0..2 {
+            let (lo, hi) = (top + (bottom - top) * half as f32 / 2.0, top + (bottom - top) * (half + 1) as f32 / 2.0);
+            for _ in 0..40 {
+                let y = y_of(rng.range(lo, hi));
+                let x = (path(y) + rng.range(-24.0, 24.0)).clamp(10.0, W as f32 - 10.0);
+                if clear(x, y) {
+                    let kind = layer * relics::PER_LAYER + (mountain as usize % 2) * 2 + half;
+                    out.push(Lump { x, y, kind, taken: false });
+                    break;
+                }
+            }
+        }
+    }
+    // 最初の1つは湖へ向かう途中に置き、こする楽しさまで最初の数分で届くようにする。
+    if let Some(l) = out.first_mut() {
+        let y = HOME.1 + (sights[0].1 - HOME.1) * 0.52;
+        (l.x, l.y) = (path(y) + rng.range(-4.0, 4.0), y);
+    }
+    out
+}
+
 impl World {
-    pub fn generate(seed: u32) -> Self {
+    pub fn generate(seed: u32, mountain: u32) -> Self {
         let mut rng = Rng::new(seed);
         let side = if rng.unit() < 0.5 { 1.0 } else { -1.0 };
         let sights = Sight::ALL.map(|s| {
@@ -167,7 +220,7 @@ impl World {
                     4 => [0.16, 0.38, 0.36],
                     _ => [0.46, 0.15, 0.14],
                 };
-                shade.push(base.map(|c| c * grain));
+                shade.push(tint(base, mountain).map(|c| c * grain));
             }
         }
         let clear = |x: f32, y: f32| sights.iter().all(|s| (s.0 - x).hypot(s.1 - y) > 30.0);
@@ -191,7 +244,8 @@ impl World {
             }
             top += 8.0;
         }
-        Self { hardness, shade, dug: vec![false; size], lit: vec![0.0; size], veins, gems, sights }
+        let lumps = lumps(&mut Rng::new(seed ^ 0x1A3F), mountain, &sights, &clear);
+        Self { hardness, shade, dug: vec![false; size], lit: vec![0.0; size], veins, gems, lumps, sights }
     }
 
     pub fn hardness_at(&self, x: f32, y: f32) -> f32 {

@@ -1,8 +1,8 @@
 //! もぐら — 自動プレイ。1日に何度か覗く人を模し、覗くたびに何かが変わっている
 //! ことと、最後の名所までの長さを確かめる。
 
-use super::logic::{State, Tool};
-use super::world::Sight;
+use super::logic::{Desk, State, Tool, FLARE, RUB_H, RUB_W};
+use super::world::{index, Sight, HOME};
 use crate::games::proto::away::HOUR;
 use crate::games::proto::Touch;
 
@@ -23,16 +23,18 @@ fn draw(s: &mut State) {
     if s.routes.is_empty() {
         let from = near(s);
         let (fx, fy) = (s.nodes[from].x, s.nodes[from].y);
-        // 途中に見えている鉱脈があれば寄っていく。
+        let seen = |x: f32, y: f32| index(x as i32, y as i32).is_some_and(|i| s.world.lit[i] > 0.1);
+        // 途中に見えている塊と鉱脈があれば寄っていく。
+        let lump = s.world.lumps.iter().filter(|l| !l.taken && seen(l.x, l.y) && (l.x - fx).hypot(l.y - fy) < 40.0).map(|l| (l.x, l.y)).next();
         let stop = s
             .world
             .veins
             .iter()
             .filter(|v| v.node.is_none() && v.y > fy && v.y < gy && (v.x - fx).hypot(v.y - fy) < 60.0)
-            .filter(|v| super::world::index(v.x as i32, v.y as i32).is_some_and(|i| s.world.lit[i] > 0.1))
+            .filter(|v| seen(v.x, v.y))
             .map(|v| (v.x, v.y))
             .max_by(|a, b| a.1.total_cmp(&b.1));
-        let points: Vec<_> = stop.into_iter().chain([(gx, gy)]).collect();
+        let points: Vec<_> = lump.into_iter().chain(stop).chain([(gx, gy)]).collect();
         s.plan(from, &points);
     } else {
         s.draw_to(0, gx, gy);
@@ -56,22 +58,42 @@ struct Visit {
     depth: i32,
     income: f64,
     levels: [u8; 3],
+    relics: usize,
 }
 
 /// 朝昼晩と寝る前に2分ずつ覗く。
 fn live(seed: u32, days: u32) -> Vec<Visit> {
-    let mut s = State::new(seed);
+    climb_down(&mut State::new(seed), days)
+}
+
+/// 届いた塊を、棚に並べ終えるまでこする。
+fn rub_all(s: &mut State) {
+    while !s.bag.is_empty() {
+        s.open_desk();
+        let (left, top) = s.rub_corner();
+        let (vw, vh) = s.view.get();
+        for i in 0..400 {
+            let (x, y) = (left + (i * 5 % RUB_W) as f32, top + (i * 5 / RUB_W * 9 % RUB_H) as f32);
+            s.step(Touch { x: x / vw, y: y / vh, down: true, pressed: false, released: false });
+        }
+        s.step(Touch { pressed: true, down: true, ..Touch::default() });
+    }
+    s.desk = None;
+}
+
+fn climb_down(s: &mut State, days: u32) -> Vec<Visit> {
     let (mut hours, mut log) = (0.0, Vec::new());
     for visit in 0..days * 4 {
         s.collect();
+        rub_all(s);
         for _ in 0..if visit == 0 { 10 } else { 4 } {
-            shop(&mut s);
-            draw(&mut s);
-            wait(&mut s, 30);
+            shop(s);
+            draw(s);
+            wait(s, 30);
         }
-        shop(&mut s);
-        draw(&mut s);
-        log.push(Visit { hours, found: s.found.iter().filter(|&&f| f).count(), depth: s.deepest(), income: s.income(), levels: s.levels });
+        shop(s);
+        draw(s);
+        log.push(Visit { hours, found: s.found.iter().filter(|&&f| f).count(), depth: s.deepest(), income: s.income(), levels: s.levels, relics: s.relics.iter().filter(|&&r| r).count() });
         if s.next_sight().is_none() {
             break;
         }
@@ -88,7 +110,7 @@ fn report() {
     for seed in [3, 11, 29, 77] {
         eprintln!("seed {seed}");
         for v in live(seed, 14) {
-            eprintln!("  {:>5.0}h 名所{} 深さ{:>3}m 稼ぎ{:.1}/秒 {:?}", v.hours, v.found, v.depth, v.income, v.levels);
+            eprintln!("  {:>5.0}h 名所{} 深さ{:>3}m 稼ぎ{:.1}/秒 {:?} 棚{}", v.hours, v.found, v.depth, v.income, v.levels, v.relics);
         }
     }
 }
@@ -138,4 +160,104 @@ fn a_line_that_misses_every_vein_still_buys_the_first_tool() {
         s.collect();
         assert!(Tool::ALL.iter().any(|&t| s.cost(t).is_some_and(|c| c <= s.coins)), "seed {seed}: ◆{} では何も買えない", s.coins);
     }
+}
+
+#[test]
+fn the_shelf_starts_filling_on_the_first_day_and_the_first_mountain_never_finishes_it() {
+    for seed in [3, 11, 29, 77] {
+        let log = live(seed, 14);
+        assert!(log.iter().any(|v| v.hours < 5.0 && v.relics > 0), "seed {seed}: 初日に掘り出し物が無い");
+        let last = log.last().unwrap().relics;
+        assert!((3..=12).contains(&last), "seed {seed}: 1つめの山で {last} 種");
+    }
+}
+
+#[test]
+fn the_next_mountain_keeps_the_shelf_and_goes_faster() {
+    let mut s = State::new(3);
+    let first = climb_down(&mut s, 14).last().unwrap().hours;
+    wait(&mut s, 10);
+    let shelf = s.relics;
+    assert!(s.climb());
+    assert_eq!((s.mountain, s.relics, s.coins), (1, shelf, 0.0));
+    let second = climb_down(&mut s, 14).last().unwrap().hours;
+    assert!(second < first, "{second}時間 vs {first}時間");
+    assert!(s.relics.iter().filter(|&&r| r).count() > shelf.iter().filter(|&&r| r).count());
+}
+
+#[test]
+fn the_replay_ends_by_itself_and_leaves_the_same_ground_as_collecting_at_once() {
+    let away = || {
+        let mut s = State::new(11);
+        draw(&mut s);
+        wait(&mut s, 20);
+        s.leave(6.0 * HOUR);
+        s
+    };
+    let (mut watched, mut skipped) = (away(), away());
+    assert!(watched.replay().is_some());
+    let hidden = watched.world.dug.iter().filter(|&&d| d).count();
+    wait(&mut watched, 12);
+    assert!(watched.replay().is_none(), "早回しが終わらない");
+    watched.collect();
+    skipped.collect();
+    assert!(watched.world.dug.iter().filter(|&&d| d).count() > hidden);
+    assert_eq!(watched.world.dug, skipped.world.dug);
+    assert_eq!(watched.world.lit, skipped.world.lit);
+}
+
+#[test]
+fn a_firefly_comes_while_watching_and_lights_the_dark_where_it_is_caught() {
+    for seed in [3, 11, 29] {
+        let mut s = State::new(seed);
+        draw(&mut s);
+        let mut waited = 0;
+        while s.fly.as_ref().is_none_or(|f| f.age < 30) {
+            s.step(Touch::default());
+            waited += 1;
+            assert!(waited < 60 * 60, "seed {seed}: 1分眺めても蛍が来ない");
+        }
+        let f = s.fly.as_ref().unwrap();
+        let (x, y) = (f.x, f.y);
+        let (vw, vh) = s.view.get();
+        let lit = |s: &State| index(x as i32, (y + FLARE * 0.4) as i32).map_or(1.0, |i| s.world.lit[i]);
+        let touch = Touch { x: (x - s.camera.0) / vw, y: (y - s.camera.1) / vh, down: true, pressed: true, released: false };
+        s.step(touch);
+        assert!(s.fly.is_none() && s.lamps.len() == 1);
+        assert!(lit(&s) > 0.5);
+    }
+}
+
+#[test]
+fn pressing_the_mole_hurries_it_without_replacing_the_wait() {
+    // 押し続けても数倍どまり。留守にして戻る理由を残す。
+    let dug = |press: bool| {
+        let mut s = State::new(3);
+        s.levels = [2, 0, 4];
+        s.refresh();
+        let from = s.nodes.len() - 1;
+        s.plan(from, &[(HOME.0, 900.0)]);
+        for n in 0..20 * 60 {
+            let mole = &s.nodes[s.routes[0].from];
+            let (vw, vh) = s.view.get();
+            let at = ((mole.x - s.camera.0) / vw, (mole.y - s.camera.1) / vh);
+            s.step(Touch { x: at.0, y: at.1, down: press, pressed: press && n == 0, released: false });
+        }
+        s.nodes.len() as f32
+    };
+    let (still, pressed) = (dug(false), dug(true));
+    assert!(pressed > still * 1.1, "{pressed} vs {still}");
+    assert!(pressed < still * 6.0, "{pressed} vs {still}");
+}
+
+#[test]
+fn rubbing_brings_out_the_relic_and_an_empty_bag_opens_the_shelf() {
+    let mut s = State::new(3);
+    s.bag = vec![5];
+    s.open_desk();
+    assert!(matches!(&s.desk, Some(Desk::Rub(r)) if !r.touched()));
+    rub_all(&mut s);
+    assert!(s.relics[5] && s.bag.is_empty());
+    s.open_desk();
+    assert!(matches!(s.desk, Some(Desk::Shelf)));
 }
