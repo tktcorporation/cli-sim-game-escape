@@ -73,7 +73,7 @@ pub fn decode(json: &str) -> Option<(State, Clock)> {
         let mut m = Machine::default();
         m.love = kept.love.clamp(0.0, MAX_LOVE);
         for (slot, (item, left)) in m.slots.iter_mut().zip(kept.slots) {
-            if s.place().goods.contains(&item) {
+            if item < GOODS && s.known[item] {
                 *slot = Slot { item: Some(item), left: left.min(MAX_DEPTH) };
             }
         }
@@ -127,5 +127,13 @@ mod tests {
             assert!(decode(&encode(&s, Clock::default()).unwrap()).is_some(), "保存し直しても読める");
         }
         assert!(decode("ぼろぼろ").is_none());
+    }
+
+    #[test]
+    fn a_shelf_never_holds_a_can_that_is_not_stocked_yet() {
+        let json = r#"{"town":1,"known":[true],"machines":[null,null,null,null,null,{"slots":[[4,3],[12,0],[99,0],[2,5]]}]}"#;
+        let (s, _) = decode(json).unwrap();
+        let items = s.machines[5].as_ref().unwrap().slots.map(|x| x.item);
+        assert_eq!(items, [Some(4), None, None, None, None, None]);
     }
 }

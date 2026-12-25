@@ -75,6 +75,8 @@ const HASTE: f32 = 0.88;
 pub const STREAK_MAX: u32 = 5;
 /// 灯りが次へ移った直後に押した指は、前の棚を狙っていたとみなす (秒)。
 const GRACE: f32 = 0.06;
+/// 灯りが出た直後と消えた直後に、押した指の狙いを取り違えないための間 (秒)。
+const EASE: f32 = 0.35;
 /// 止めなければ消えるまでの秒数と、止めた後に見せる秒数。
 const SPIN_LIFE: f32 = 7.0;
 pub const SPIN_SHOW: f32 = 1.3;
@@ -225,6 +227,8 @@ impl Haul {
 #[derive(Clone, Copy, Debug)]
 pub struct Spin {
     pub goal: usize,
+    /// 買われた缶。友だちも同じ物を買う。
+    item: usize,
     /// 灯りが進んだ数。
     at: f32,
     /// 続けて当てた数で決まる、1つ進む秒数。
@@ -293,6 +297,8 @@ pub struct State {
     pub spin: Option<Spin>,
     /// 次の「当たり」が回るまでの秒数。
     luck: f32,
+    /// 灯りが消えた直後の、棚を触らせない残り秒数。
+    calm: f32,
     /// 続けて当てた数。
     pub streak: u32,
     /// 「当たり」を止めたことがあるか。無いうちは指の絵で見せる。
@@ -360,6 +366,7 @@ impl State {
             thud: None,
             spin: None,
             luck: FIRST_SPIN,
+            calm: 0.0,
             streak: 0,
             lucky: false,
             size: Cell::new((99.0, 138.0)),
@@ -592,12 +599,12 @@ impl State {
                     self.money = self.money.saturating_add(paid);
                     if watched {
                         sound::play(sound::EMBER);
-                        // 3種は並んでいないと、狙う的にならない。
+                        // 3棚は埋まっていないと、狙う的にならない。
                         if self.luck <= 0.0 && self.spin.is_none() && m.slots.iter().filter(|s| s.item.is_some()).count() >= 3 {
                             let hop = HOP * HASTE.powi(self.streak as i32);
                             // 的のちょうど反対から回り始める。
                             let from = (RING.iter().position(|&k| k == slot).unwrap_or(0) + SLOTS / 2) % SLOTS;
-                            self.spin = Some(Spin { goal: slot, at: from as f32, hop, age: 0.0, shown: None });
+                            self.spin = Some(Spin { goal: slot, item, at: from as f32, hop, age: 0.0, shown: None });
                             self.luck = self.rng.range(SPIN_REST.0, SPIN_REST.1);
                             sound::play(sound::SELECT);
                         }
@@ -622,6 +629,7 @@ impl State {
         if self.spin.is_none() && matches!(self.view, View::At(_)) {
             self.luck -= STEP;
         }
+        self.calm = (self.calm - STEP).max(0.0);
         let Some(spin) = &mut self.spin else { return };
         let over = match &mut spin.shown {
             Some((t, _)) => {
@@ -640,17 +648,19 @@ impl State {
         };
         if over {
             self.spin = None;
+            self.calm = EASE;
         }
     }
 
-    /// 灯りを止める。当たれば、友だちが同じ缶を買いに駆けてくる。
+    /// 灯りを止める。当たれば、友だちが同じ缶を買いに駆けてくる。おまけなので、
+    /// 棚の残りは減らさない。
     fn stop(&mut self, site: usize) {
         let Some(spin) = self.spin.as_mut().filter(|s| s.shown.is_none()) else { return };
-        let (hit, goal) = (spin.hits(), spin.goal);
+        let (hit, item) = (spin.hits(), spin.item);
         spin.shown = Some((0.0, hit));
         self.lucky = true;
         let worth = self.machines[site].as_ref().map_or(1.0, |m| self.worth(m));
-        let Some((m, item)) = self.machines[site].as_mut().and_then(|m| m.slots[goal].item.map(|i| (m, i))).filter(|_| hit) else {
+        let Some(m) = self.machines[site].as_mut().filter(|_| hit) else {
             self.streak = 0;
             sound::play(sound::CLICK);
             return;
@@ -882,10 +892,16 @@ impl State {
             return;
         }
         let over = |x: f32, y: f32| slot_under(view, x, y);
-        // 回っている間は、台のどこを押しても灯りが止まる。
-        if touch.pressed && self.spin.is_some_and(|s| s.shown.is_none()) && inside(cabinet(view), x, y) {
-            self.stop(site);
-            return;
+        // 回っている間は、台のどこを押しても灯りが止まる。回り始めの指は棚を狙って
+        // いたもの、消えた直後の指は灯りを狙っていたものとして扱う。
+        if touch.pressed && inside(cabinet(view), x, y) {
+            if self.spin.is_some_and(|s| s.shown.is_none() && s.age > EASE) {
+                self.stop(site);
+                return;
+            }
+            if self.spin.is_some_and(|s| s.shown.is_some()) || self.calm > 0.0 {
+                return;
+            }
         }
         if touch.pressed {
             if let Some(i) = (0..RANGE).find(|&i| near(tray_at(view, i), x, y, (view.0 / 12.0).min(8.2), tray_height(view.1) * 0.24)) {
@@ -1250,7 +1266,7 @@ mod tests {
 
     fn spinning(goal: usize) -> State {
         let mut s = stocked([0, 1, 2, 3, 0, 1]);
-        s.spin = Some(Spin { goal, at: 0.0, hop: HOP, age: 0.0, shown: None });
+        s.spin = Some(Spin { goal, item: [0, 1, 2, 3, 0, 1][goal], at: 0.0, hop: HOP, age: EASE + 0.01, shown: None });
         s
     }
 
@@ -1277,6 +1293,24 @@ mod tests {
         assert_eq!((miss.streak, miss.money, miss.spin.unwrap().shown.unwrap().1), (0, 0, false));
         watch(&mut miss, SPIN_SHOW + 0.1);
         assert!(miss.spin.is_none());
+    }
+
+    #[test]
+    fn a_finger_aiming_at_the_shelf_or_at_the_light_does_only_that() {
+        let mut s = spinning(0);
+        s.spin.as_mut().unwrap().age = 0.0;
+        s.chosen = Some(3);
+        press_machine(&mut s);
+        assert_eq!(s.machines[0].as_ref().unwrap().slots[4].item, Some(3), "回り始めに押した指は、缶を置く");
+        assert!(s.spin.unwrap().shown.is_none());
+        s.chosen = Some(2);
+        s.spin.as_mut().unwrap().age = SPIN_LIFE;
+        s.step(Touch::default());
+        press_machine(&mut s);
+        assert_eq!(s.machines[0].as_ref().unwrap().slots[4].item, Some(3), "消えた直後に押しても替わらない");
+        watch(&mut s, EASE + 0.1);
+        press_machine(&mut s);
+        assert_eq!(s.machines[0].as_ref().unwrap().slots[4].item, Some(2));
     }
 
     #[test]
