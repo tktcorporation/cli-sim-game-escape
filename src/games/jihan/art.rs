@@ -98,6 +98,15 @@ fn stamp(mark: Mark) -> [u8; 5] {
         Mark::Corn => [0b00100, 0b01110, 0b01010, 0b01110, 0b00100],
         Mark::Star => [0b00100, 0b11111, 0b01110, 0b01010, 0b00000],
         Mark::Knot => [0b10001, 0b01010, 0b00100, 0b01010, 0b10001],
+        Mark::Apple => [0b00110, 0b01010, 0b11111, 0b11111, 0b01110],
+        Mark::Bowl => [0b01010, 0b00000, 0b11111, 0b01110, 0b01110],
+        Mark::Flake => [0b10101, 0b01110, 0b11011, 0b01110, 0b10101],
+        Mark::Cane => [0b00101, 0b00110, 0b10100, 0b01100, 0b00100],
+        Mark::Palm => [0b11011, 0b01110, 0b10101, 0b00100, 0b00110],
+        Mark::Sun => [0b10001, 0b01110, 0b01110, 0b01110, 0b10001],
+        Mark::Yuzu => [0b01110, 0b11011, 0b10101, 0b11011, 0b01110],
+        Mark::Comb => [0b01100, 0b10010, 0b01100, 0b10010, 0b01100],
+        Mark::Flower => [0b01010, 0b11111, 0b01110, 0b11111, 0b01010],
     }
 }
 
@@ -255,6 +264,14 @@ pub struct Air {
     pub turn: f32,
 }
 
+impl Air {
+    /// 空の晴れぐあい (雨や雪の雲で 0)。
+    fn clear(self) -> f32 {
+        let shut = |sky: Sky| if matches!(sky, Sky::Rain | Sky::Snow) { 0.0 } else { 1.0 };
+        shut(self.before) * (1.0 - self.turn) + shut(self.now) * self.turn
+    }
+}
+
 /// 時刻 (0=夜明け, 1 でひと回り) と天気の空の色 (上, 下)。
 fn heavens(t: f32, air: Air) -> (Rgb, Rgb) {
     const DAWN: (Rgb, Rgb) = ([0.10, 0.11, 0.24], [0.42, 0.28, 0.34]);
@@ -302,8 +319,7 @@ pub fn heaven(b: &mut Brush, t: f32, air: Air, time: f32, salt: u32) {
         (l..r).for_each(|x| b.field.set(x, y, c));
     }
     let (w, h) = ((r - l) as f32, (bottom - top) as f32);
-    let shut = |sky: Sky| if matches!(sky, Sky::Rain | Sky::Snow) { 0.0 } else { 1.0 };
-    let clear = shut(air.before) * (1.0 - air.turn) + shut(air.now) * air.turn;
+    let clear = air.clear();
     if clear <= 0.0 {
         return;
     }
@@ -411,21 +427,145 @@ pub fn omen(b: &mut Brush, x: f32, y: f32, sky: Sky, sure: f32, time: f32) {
 
 // ── 町並み ────────────────────────────────────────────
 
+/// 町ごとの色。同じ種類の場所でも、どの町にいるかが一目でわかるようにする。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Land {
+    Home,
+    North,
+    South,
+    Rainy,
+}
+
+impl Land {
+    pub fn of(town: u32) -> Self {
+        [Land::Home, Land::North, Land::South, Land::Rainy][town as usize % 4]
+    }
+
+    /// 自販機の胴の色。
+    pub fn body(self) -> Rgb {
+        match self {
+            Land::Home => [0.82, 0.23, 0.25],
+            Land::North => [0.22, 0.42, 0.78],
+            Land::South => [0.98, 0.62, 0.16],
+            Land::Rainy => [0.46, 0.32, 0.66],
+        }
+    }
+
+    /// 遠くの建物に混ぜる色。
+    fn haze(self, c: Rgb, day: f32) -> Rgb {
+        match self {
+            Land::Home => c,
+            Land::North => mix(c, mix([0.12, 0.17, 0.30], [0.52, 0.62, 0.76], day), 0.38),
+            Land::South => mix(c, mix([0.20, 0.10, 0.18], [0.80, 0.58, 0.42], day), 0.38),
+            Land::Rainy => mix(c, mix([0.08, 0.13, 0.19], [0.30, 0.42, 0.46], day), 0.42),
+        }
+    }
+}
+
+/// 空にかかる、その町だけの景色。建物より後ろに描く。
+fn above(b: &mut Brush, land: Land, day: f32, time: f32, clear: f32) {
+    let (l, top, r, bottom) = b.clip;
+    let h = (bottom - top) as f32;
+    let night = (1.0 - day / 0.35).max(0.0) * clear;
+    if land == Land::North && night > 0.0 {
+        // 夜の空にゆれるオーロラ。
+        for x in l..r {
+            let u = x as f32 * 0.075;
+            for (k, hue) in [[0.20, 0.95, 0.62], [0.45, 0.50, 1.0]].into_iter().enumerate() {
+                let k = k as f32;
+                let base = top as f32 + h * (0.24 + 0.10 * k) + (u * (1.0 + 0.4 * k) + time * 0.35 + k * 2.0).sin() * h * 0.05;
+                let long = h * (0.15 + 0.06 * (u * 2.3 - time * 0.5).sin());
+                for d in 0..long as i32 {
+                    b.light(x, base as i32 - d, hue, 0.26 * night * (1.0 - d as f32 / long) * (0.6 + 0.4 * (u * 5.0 + time).sin()));
+                }
+            }
+        }
+    }
+}
+
+/// 地面と手前の飾り。`ground` は道の上端。
+fn below(b: &mut Brush, land: Land, day: f32, time: f32, ground: f32, unit: f32) {
+    let (l, _, r, bottom) = b.clip;
+    match land {
+        Land::Home => {}
+        Land::North => {
+            // 雪の積もった道と、道ばたの雪だまり。
+            let snow = mix([0.30, 0.35, 0.50], [0.82, 0.87, 0.95], day);
+            for x in l..r {
+                let u = x as f32 / unit;
+                let bank = (1.6 + (u * 0.23).sin() + 0.7 * (u * 0.61).sin()).max(0.4) * unit;
+                b.block(x as f32, ground - bank, x as f32 + 1.0, ground + 1.0, snow);
+                for y in ground as i32 + 1..bottom {
+                    b.dot(x, y, snow.map(|v| v * (0.72 - 0.10 * hash((x / 3 * 31 + y / 2) as u32))));
+                }
+            }
+        }
+        Land::South => {
+            // 砂の道、ヤシの木、夜は蛍。
+            let sand = mix([0.22, 0.17, 0.18], [0.66, 0.54, 0.38], day);
+            for y in ground as i32..bottom {
+                (l..r).for_each(|x| b.dot(x, y, sand.map(|v| v * (0.94 + 0.10 * hash((x / 2 * 17 + y * 5) as u32)))));
+            }
+            let (x, tall) = (l as f32 + 7.0 * unit, 22.0 * unit);
+            let bark = mix([0.14, 0.10, 0.12], [0.44, 0.30, 0.20], day);
+            let sway = (time * 0.8).sin() * 1.2 * unit;
+            let lean = |k: f32| x + (k * k * 3.0) * unit + sway * k;
+            for d in 0..tall as i32 {
+                let k = d as f32 / tall;
+                b.block(lean(k), ground - d as f32, lean(k) + 1.3 * unit, ground - d as f32 + 1.0, bark);
+            }
+            let leaf = mix([0.05, 0.14, 0.13], [0.18, 0.50, 0.28], day);
+            for (dx, dy) in [(-7.0, 2.0), (-6.0, -2.5), (0.0, -4.5), (6.0, -2.5), (8.0, 2.0)] {
+                for d in 0..(9.0 * unit) as i32 {
+                    let k = d as f32 / (9.0 * unit);
+                    let (px, py) = (lean(1.0) + dx * unit * k, ground - tall + (dy * k + 4.0 * k * k) * unit);
+                    b.block(px, py, px + 1.0 + unit * 0.5, py + unit * (1.6 - k), leaf);
+                }
+            }
+            for i in 0..((r - l) / 14) as u32 {
+                let p = hash(i * 7 + 3) * TAU;
+                let (px, py) = (l as f32 + (r - l) as f32 * hash(i * 7) + (time * 0.5 + p).sin() * 5.0, ground - (4.0 + 12.0 * hash(i * 7 + 1)) * unit + (time * 0.7 + p).cos() * 3.0);
+                b.glow(px, py, 3.0, [0.80, 1.0, 0.36], 0.8 * (1.0 - day / 0.3).max(0.0) * (0.5 + 0.5 * (time * 1.7 + p).sin()));
+            }
+        }
+        Land::Rainy => {
+            // ぬれた道に町の灯りが揺れ、道ばたにあじさいが咲く。
+            for y in ground as i32 + 1..bottom {
+                for x in l..r {
+                    let ripple = ((x as f32 * 0.33 + (y as f32 * 0.9 + time * 1.3).sin() * 1.5) * 0.7).sin();
+                    if ripple > 0.55 {
+                        b.light(x, y, mix([0.56, 0.44, 0.96], [0.52, 0.66, 0.74], day), 0.16);
+                    }
+                }
+            }
+            for i in 0..((r - l) as f32 / (7.0 * unit)) as u32 {
+                let x = l as f32 + (i as f32 + 0.5) * 7.0 * unit;
+                let hue = [[0.42, 0.46, 0.96], [0.70, 0.46, 0.92], [0.44, 0.70, 0.96]][i as usize % 3].map(|v| v * (0.42 + 0.55 * day));
+                b.disc(x, ground - 0.6 * unit, 2.4 * unit, mix([0.05, 0.13, 0.12], [0.16, 0.36, 0.26], day));
+                for (dx, dy) in [(-1.4, -1.8), (1.4, -1.5), (0.0, -3.0)] {
+                    b.disc(x + dx * unit, ground + dy * unit, 1.1 * unit, hue);
+                }
+            }
+        }
+    }
+}
+
 /// 場所の遠景。範囲に合わせて伸び縮みするので、町の小窓と大きな画面で同じ絵になる。
-pub fn street(b: &mut Brush, place: usize, t: f32, time: f32, ground: f32) {
+pub fn street(b: &mut Brush, place: usize, land: Land, t: f32, air: Air, time: f32, ground: f32) {
     let (l, top, r, bottom) = b.clip;
     let (x0, w, h) = (l as f32, (r - l) as f32, ground - top as f32);
     let day = daylight(t);
     let at = |fx: f32| x0 + w * fx;
     let up = |fy: f32| ground - h * fy;
-    let far = mix([0.075, 0.085, 0.155], [0.24, 0.31, 0.40], day);
-    let mid = mix([0.105, 0.110, 0.185], [0.30, 0.34, 0.42], day);
+    let far = land.haze(mix([0.075, 0.085, 0.155], [0.24, 0.31, 0.40], day), day);
+    let mid = land.haze(mix([0.105, 0.110, 0.185], [0.30, 0.34, 0.42], day), day);
     let lamp = mix([1.0, 0.80, 0.42], [0.50, 0.56, 0.62], day);
     let unit = (h / 40.0).max(1.0);
     let window = |b: &mut Brush, x: f32, y: f32, on: bool| {
         let c = if on { lamp } else { mid.map(|v| v * 0.72) };
         b.block(x, y, x + 2.0 * unit, y + 2.4 * unit, c);
     };
+    above(b, land, day, time, air.clear());
     match place {
         0 => {
             for (k, (fx, fw, fh)) in [(-0.05, 0.30, 0.52), (0.22, 0.26, 0.40), (0.66, 0.36, 0.58)].into_iter().enumerate() {
@@ -521,6 +661,186 @@ pub fn street(b: &mut Brush, place: usize, t: f32, time: f32, ground: f32) {
                 }
             }
         }
+        6 => {
+            // ゲレンデと、上っていくリフト。
+            let (snow, shade) = (mix([0.34, 0.39, 0.54], [0.90, 0.94, 1.0], day), mix([0.22, 0.26, 0.40], [0.66, 0.74, 0.88], day));
+            for x in l..r {
+                let u = (x - l) as f32 / w;
+                let ridge = up(0.80 - 0.52 * u + 0.03 * (u * 17.0).sin());
+                for y in ridge as i32..ground as i32 {
+                    let track = ((x as f32 * 0.5 + y as f32) / unit * 0.55).sin() > 0.86;
+                    b.dot(x, y, if track { shade } else { snow });
+                }
+            }
+            let rope = |u: f32| up(0.98 - 0.50 * u);
+            b.line((x0, rope(0.0)), (r as f32, rope(1.0)), far.map(|v| v * 0.8));
+            for q in 0..2 {
+                let u = 0.24 + 0.46 * q as f32;
+                b.block(at(u), rope(u) - unit, at(u) + unit, up(0.70 - 0.52 * u), far.map(|v| v * 0.7));
+            }
+            for q in 0..4 {
+                let u = 1.0 - (time * 0.035 + q as f32 * 0.25).fract();
+                let (cx, cy) = (at(u), rope(u));
+                b.block(cx, cy, cx + 1.0, cy + 3.0 * unit, far.map(|v| v * 0.8));
+                b.block(cx - 1.5 * unit, cy + 3.0 * unit, cx + 1.5 * unit, cy + 4.0 * unit, [0.94, 0.36, 0.34].map(|v| v * (0.55 + 0.45 * day)));
+            }
+            for q in 0..5 {
+                let (x, tall) = (at([0.05, 0.42, 0.60, 0.86, 0.95][q]), h * (0.18 + 0.06 * hash(q as u32 + 700)));
+                for d in 0..tall as i32 {
+                    let half = d as f32 / tall * 2.8 * unit;
+                    let c = if d % (3.0 * unit) as i32 == 0 { snow } else { mix([0.05, 0.11, 0.13], [0.14, 0.30, 0.28], day) };
+                    b.block(x - half, ground - tall + d as f32, x + half + 1.0, ground - tall + d as f32 + 1.0, c);
+                }
+            }
+        }
+        7 => {
+            // 湯屋と、立ちのぼる湯けむり。
+            let wood = mix([0.17, 0.11, 0.11], [0.46, 0.32, 0.24], day);
+            b.block(at(0.06), up(0.44), at(0.94), ground, wood);
+            for (fy, half) in [(0.62, 0.54), (0.82, 0.36)] {
+                let tall = h * 0.16;
+                for d in 0..tall as i32 {
+                    let k = d as f32 / tall;
+                    let half = w * half * (0.62 + 0.38 * k * k);
+                    b.block(at(0.5) - half, up(fy) + d as f32, at(0.5) + half, up(fy) + d as f32 + 1.0, far.map(|v| v * 0.75));
+                }
+            }
+            b.block(at(0.26), up(0.67), at(0.74), up(0.62), wood);
+            for q in 0..6 {
+                window(b, at(0.12 + 0.135 * q as f32), up(0.38), q != 2);
+            }
+            for q in 0..5 {
+                let x = at(0.36 + 0.056 * q as f32);
+                let flap = (time * 1.4 + q as f32).sin() * 0.5;
+                b.block(x, up(0.24), x + w * 0.05, up(0.10) + flap, [0.16, 0.30, 0.62].map(|v| v * (0.7 + 0.4 * day)));
+            }
+            for q in 0..9 {
+                let k = (time * 0.13 + hash(q + 800)).fract();
+                let x = at(0.12 + 0.76 * hash(q + 820)) + (k * 5.0 + q as f32).sin() * 3.0 * unit;
+                b.glow(x, up(0.70 + 0.30 * k), (3.0 + 4.0 * k) * unit, [0.80, 0.84, 0.92], 0.34 * (1.0 - k) * (0.6 + 0.4 * day));
+            }
+        }
+        8 => {
+            // 市場。縞の日よけと、山積みの果物。
+            for q in 0..7 {
+                let tall = 0.52 + 0.18 * hash(q + 900);
+                b.block(at(0.15 * q as f32 - 0.02), up(tall), at(0.15 * q as f32 + 0.13), ground, if q % 2 == 0 { far } else { mid });
+                window(b, at(0.15 * q as f32 + 0.03), up(tall - 0.08), hash(q + 910) > 0.4);
+            }
+            for q in 0..3 {
+                let (a, z) = (at(0.02 + 0.33 * q as f32), at(0.32 + 0.33 * q as f32));
+                let hue = [[0.94, 0.34, 0.30], [0.16, 0.66, 0.62], [0.96, 0.70, 0.22]][q].map(|v| v * (0.50 + 0.50 * day));
+                b.block(a + unit, up(0.34), z - unit, ground, [0.12, 0.09, 0.12]);
+                b.glow((a + z) / 2.0, up(0.26), 7.0 * unit, [1.0, 0.72, 0.36], 0.55 * (1.0 - 0.8 * day));
+                for x in a as i32..z as i32 {
+                    let stripe = ((x as f32 - a) / (2.4 * unit)) as i32 % 2 == 0;
+                    let hem = ((x as f32 - a) / (2.4 * unit)).fract();
+                    b.block(x as f32, up(0.42), x as f32 + 1.0, up(0.30) + (hem * PI).sin() * unit, if stripe { hue } else { WHITE.map(|v| v * (0.45 + 0.5 * day)) });
+                }
+                b.block(a, up(0.13), z, ground, mix([0.20, 0.13, 0.12], [0.52, 0.36, 0.24], day));
+                for k in 0..6 {
+                    let fruit = [[1.0, 0.60, 0.16], [0.62, 0.82, 0.24], [0.92, 0.28, 0.32], [1.0, 0.82, 0.28]][(k + q) % 4];
+                    b.disc(a + (z - a) * (0.12 + 0.15 * k as f32), up(0.15) - (k % 2) as f32 * unit * 0.6, 1.1 * unit, fruit.map(|v| v * (0.62 + 0.38 * day)));
+                }
+            }
+        }
+        9 => {
+            // 岬の灯台。夜は光が海をなでる。
+            let sea = up(0.30);
+            for y in sea as i32..ground as i32 {
+                let d = (y as f32 - sea) / (ground - sea);
+                for x in l..r {
+                    let wave = ((x as f32 * 0.30 / unit - time * 1.2 + d * 8.0).sin() * (d * 18.0 + time).sin()).max(0.0);
+                    b.dot(x, y, mix(mix([0.05, 0.11, 0.24], [0.12, 0.46, 0.60], day), [0.42, 0.62, 0.68], 0.35 * wave));
+                }
+            }
+            let (cx, head) = (at(0.30), up(0.84));
+            for y in up(0.34) as i32..ground as i32 {
+                let k = (y as f32 - up(0.34)) / (ground - up(0.34));
+                b.block(x0, y as f32, at(0.42 + 0.16 * k), y as f32 + 1.0, mix([0.08, 0.15, 0.13], [0.30, 0.52, 0.32], day));
+            }
+            for y in head as i32..up(0.30) as i32 {
+                let k = (y as f32 - head) / (up(0.30) - head);
+                let band = (k * 5.0) as i32 % 2 == 1;
+                b.block(cx - (2.2 + 1.6 * k) * unit, y as f32, cx + (2.2 + 1.6 * k) * unit, y as f32 + 1.0, if band { [0.88, 0.30, 0.28] } else { WHITE }.map(|v| v * (0.48 + 0.5 * day)));
+            }
+            b.block(cx - 2.0 * unit, head - 3.0 * unit, cx + 2.0 * unit, head, [1.0, 0.90, 0.60]);
+            b.block(cx - 2.8 * unit, head - 4.0 * unit, cx + 2.8 * unit, head - 3.0 * unit, [0.70, 0.24, 0.24]);
+            let (lit, turn) = (1.0 - (day * 2.2).min(1.0), (time * 0.55).cos());
+            if lit > 0.0 {
+                b.glow(cx, head - 1.5 * unit, 9.0 * unit, [1.0, 0.92, 0.66], 0.7 * lit);
+                for d in 0..(w * turn.abs()) as i32 {
+                    let k = d as f32 / w;
+                    for s in -((1.0 + 5.0 * k) * unit) as i32..=((1.0 + 5.0 * k) * unit) as i32 {
+                        b.light((cx + d as f32 * turn.signum()) as i32, (head - 1.5 * unit) as i32 + s, [1.0, 0.92, 0.66], 0.24 * lit * (1.0 - k));
+                    }
+                }
+            }
+        }
+        10 => {
+            // 鳥居の奥へ続く石段と、灯籠。
+            let wood = mix([0.05, 0.10, 0.11], [0.15, 0.32, 0.25], day);
+            for q in 0..9 {
+                let x = at(0.01 + 0.123 * q as f32);
+                b.disc(x, up(0.62 + 0.22 * hash(q + 1000)), h * 0.17, if q % 2 == 0 { wood } else { wood.map(|v| v * 1.25) });
+            }
+            b.block(x0, up(0.62), r as f32, ground, wood.map(|v| v * 0.8));
+            for q in 0..9 {
+                let k = q as f32 / 9.0;
+                let half = w * (0.07 + 0.13 * k);
+                b.block(at(0.33) - half, up(0.52 - 0.52 * k), at(0.33) + half, up(0.52 - 0.52 * (k + 0.111)), mid.map(|v| v * (0.86 + 0.34 * (q % 2) as f32)));
+            }
+            let red = [0.88, 0.28, 0.20].map(|v| v * (0.55 + 0.45 * day));
+            for side in [-1.0, 1.0] {
+                b.block(at(0.33) + side * w * 0.21 - unit, up(0.76), at(0.33) + side * w * 0.21 + unit, ground, red);
+                let x = at(0.33) + side * w * 0.29;
+                b.glow(x, up(0.24), 6.0 * unit, [1.0, 0.66, 0.30], 0.75 * (1.0 - 0.85 * day));
+                b.block(x - 1.5 * unit, up(0.28), x + 1.5 * unit, up(0.20), lamp);
+                b.block(x - 0.5 * unit, up(0.20), x + 0.5 * unit, ground, mid);
+            }
+            b.block(at(0.06), up(0.68), at(0.60), up(0.64), red);
+            for x in at(0.01) as i32..at(0.65) as i32 {
+                let bend = ((x as f32 - at(0.33)) / (w * 0.32)).powi(2) * 2.0 * unit;
+                b.block(x as f32, up(0.80) - bend, x as f32 + 1.0, up(0.75) - bend, red.map(|v| v * 0.86));
+            }
+        }
+        11 => {
+            // 港。荷を吊るクレーンと、波に揺れる船。
+            let sea = up(0.26);
+            for y in sea as i32..ground as i32 {
+                for x in l..r {
+                    let glint = ((x as f32 * 0.5 / unit + (y as f32 * 1.4 + time * 1.5).sin() * 2.0).sin() - 0.75).max(0.0);
+                    b.dot(x, y, mix(mix([0.05, 0.09, 0.19], [0.20, 0.36, 0.44], day), lamp, glint * 1.6));
+                }
+            }
+            let bob = (time * 0.9).sin() * unit * 0.6;
+            let deck = up(0.34) + bob;
+            for d in 0..(h * 0.14) as i32 {
+                let k = d as f32 / (h * 0.14);
+                b.block(at(0.04 + 0.05 * k), deck + d as f32, at(0.62 - 0.06 * k), deck + d as f32 + 1.0, if k > 0.62 { [0.62, 0.22, 0.22] } else { [0.16, 0.24, 0.36] }.map(|v| v * (0.7 + 0.6 * day)));
+            }
+            b.block(at(0.08), deck - h * 0.20, at(0.24), deck, WHITE.map(|v| v * (0.42 + 0.5 * day)));
+            for q in 0..2 {
+                window(b, at(0.10 + 0.07 * q as f32), deck - h * 0.16, true);
+            }
+            for q in 0..6 {
+                let hue = [[0.80, 0.34, 0.28], [0.24, 0.52, 0.66], [0.82, 0.62, 0.26], [0.36, 0.58, 0.40]][(q * 5 % 7 % 4) as usize].map(|v| v * (0.45 + 0.5 * day));
+                let (cx, cy) = (at(0.28 + 0.105 * (q % 3) as f32), deck - h * 0.075 * (q / 3) as f32);
+                b.block(cx, cy - h * 0.07, cx + w * 0.098, cy, hue);
+            }
+            let leg = mix([0.26, 0.16, 0.12], [0.84, 0.46, 0.20], day);
+            let (post, swing) = (at(0.80), 0.5 + 0.5 * (time * 0.22).sin());
+            b.block(post, up(0.88), post + 1.4 * unit, ground, leg);
+            b.block(at(0.95), up(0.88), at(0.95) + 1.4 * unit, ground, leg);
+            b.block(at(0.26), up(0.90), at(1.0), up(0.87), leg);
+            b.line((post, up(0.88)), (at(0.95), up(0.30)), leg);
+            let hook = at(0.34 + 0.36 * swing);
+            b.line((hook, up(0.87)), (hook, up(0.64)), far.map(|v| v * 1.3));
+            b.block(hook - w * 0.045, up(0.64), hook + w * 0.045, up(0.57), [0.80, 0.34, 0.28].map(|v| v * (0.5 + 0.5 * day)));
+            if (time * 0.8).fract() < 0.5 {
+                b.glow(at(0.95), up(0.92), 4.0 * unit, RED, 0.7);
+            }
+        }
         _ => {
             for (fx, fh, half, c) in [(0.30, 0.92, 0.46, far), (0.82, 0.74, 0.40, far.map(|v| v * 1.18))] {
                 let (cx, peak) = (at(fx), up(fh));
@@ -545,6 +865,7 @@ pub fn street(b: &mut Brush, place: usize, t: f32, time: f32, ground: f32) {
     let road = mix([0.13, 0.13, 0.18], [0.30, 0.31, 0.35], day);
     b.block(x0, ground, r as f32, bottom as f32, road);
     b.block(x0, ground, r as f32, ground + 1.0, road.map(|v| v * 1.6));
+    below(b, land, day, time, ground, unit);
 }
 
 /// 縁日の提灯。

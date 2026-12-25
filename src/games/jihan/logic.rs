@@ -14,7 +14,7 @@ use std::f32::consts::TAU;
 use crate::games::kit::{Rng, Touch};
 use crate::sound;
 
-use super::goods::{about, craving, Sky, Town, FIRST_GOODS, GOODS, GOOD_COST, PEOPLE, PLACES, SHELF, SITES, SITE_COST, TOWNS, TRUCK_COST};
+use super::goods::{about, craving, Sky, Town, FIRST_GOODS, GOODS, GOOD_COST, PEOPLE, PLACES, RANGE, SHELF, SITES, SITE_COST, TILES, TOWNS, TRUCK_COST};
 
 pub const SLOTS: usize = 6;
 /// 1つの棚に入る本数。人が寄る台ほど深くなる。
@@ -64,6 +64,22 @@ const FAN_PAY: f32 = 0.10;
 const FAN_CROWD: f32 = 0.05;
 /// 次の町で上がる、売値と物価。
 const PAY_GROWTH: u64 = 3;
+/// 当たりの灯りが棚を回る順。
+const RING: [usize; SLOTS] = [0, 1, 2, 5, 4, 3];
+/// 台の前で眺めていると、買い物のたびにこの間を空けて「当たり」が回る (秒)。
+const FIRST_SPIN: f32 = 12.0;
+const SPIN_REST: (f32, f32) = (32.0, 55.0);
+/// 灯りが1つ進むのにかける秒数。続けて当てるほど速くなる。
+const HOP: f32 = 0.21;
+const HASTE: f32 = 0.88;
+pub const STREAK_MAX: u32 = 5;
+/// 灯りが次へ移った直後に押した指は、前の棚を狙っていたとみなす (秒)。
+const GRACE: f32 = 0.06;
+/// 止めなければ消えるまでの秒数と、止めた後に見せる秒数。
+const SPIN_LIFE: f32 = 7.0;
+pub const SPIN_SHOW: f32 = 1.3;
+/// 当てた時に駆けてくる友だちの数と、続けて当てるごとに増える数。
+const FRIENDS: u32 = 3;
 /// 留守の計算をさかのぼる上限。
 const MAX_AWAY: f64 = 14.0 * 86_400.0;
 /// これより長い留守は、戻った時に売上を見せる。
@@ -204,6 +220,32 @@ impl Haul {
     }
 }
 
+/// 買い物のおまけに回る「当たり」。灯りが買われた缶の棚に来た時に止めると、
+/// 友だちが駆けてくる。放っておいても何も失わない。
+#[derive(Clone, Copy, Debug)]
+pub struct Spin {
+    pub goal: usize,
+    /// 灯りが進んだ数。
+    at: f32,
+    /// 続けて当てた数で決まる、1つ進む秒数。
+    hop: f32,
+    age: f32,
+    /// 止めてからの秒数と、当たったか。
+    pub shown: Option<(f32, bool)>,
+}
+
+impl Spin {
+    /// いま灯っている棚。
+    pub fn lit(&self) -> usize {
+        RING[self.at as usize % SLOTS]
+    }
+
+    fn hits(&self) -> bool {
+        let before = RING[(self.at - GRACE / self.hop).max(0.0) as usize % SLOTS];
+        self.lit() == self.goal || before == self.goal
+    }
+}
+
 /// 指でつまんでいる缶。
 #[derive(Clone, Copy, Debug)]
 pub struct Held {
@@ -248,6 +290,13 @@ pub struct State {
     pub clock: u32,
     /// 棚へ缶を入れた直後の揺れ (棚, 残りステップ)。
     pub thud: Option<(usize, u32)>,
+    pub spin: Option<Spin>,
+    /// 次の「当たり」が回るまでの秒数。
+    luck: f32,
+    /// 続けて当てた数。
+    pub streak: u32,
+    /// 「当たり」を止めたことがあるか。無いうちは指の絵で見せる。
+    pub lucky: bool,
     pub size: Cell<(f32, f32)>,
     /// 上に出している所持金と、場所ごとの直近1分の売上。
     board: (u64, [u64; PLACES]),
@@ -309,6 +358,10 @@ impl State {
             leaving: 0,
             clock: 0,
             thud: None,
+            spin: None,
+            luck: FIRST_SPIN,
+            streak: 0,
+            lucky: false,
             size: Cell::new((99.0, 138.0)),
             board: (0, [0; PLACES]),
             bought: 0,
@@ -366,7 +419,7 @@ impl State {
     /// 縁日の立つ場所。台のある所にだけ立つ。
     pub fn festival(&self, i: u32) -> Option<usize> {
         let mut rng = scramble(self.seed, i, 301 + self.town);
-        let site = rng.below(PLACES);
+        let site = self.place().sites[rng.below(TILES)];
         (i > 1 && rng.unit() < 0.45 && self.machines[site].is_some()).then_some(site)
     }
 
@@ -431,7 +484,7 @@ impl State {
             due -= per_sec * bustle / total * step;
             while due <= 0.0 {
                 due += rng.range(0.4, 1.6);
-                let g = guest(&mut rng, &weights, bustle, site, sky, &m.stale);
+                let g = guest(&mut rng, &weights, bustle, site, sky, &m.stale, &self.place().goods);
                 match serve(&g, slots) {
                     Some(slot) => {
                         let item = slots[slot].item.unwrap_or(0);
@@ -499,7 +552,7 @@ impl State {
     fn live(&mut self) {
         self.time += STEP as f64;
         let i = self.now();
-        let (sky, at) = (self.sky(i), hour(self.time));
+        let (sky, at, sold) = (self.sky(i), hour(self.time), &self.place().goods);
         for site in 0..PLACES {
             let Some(shown) = self.machines[site].as_ref().map(|m| m.slots) else { continue };
             let (mix, per_sec) = (self.mix(site, i), self.crowd(site, i, &shown) * PER_MINUTE / 60.0);
@@ -518,7 +571,7 @@ impl State {
             if m.due <= 0.0 {
                 m.due += self.rng.range(0.4, 1.6);
                 m.passed = m.passed.wrapping_add(1);
-                let g = guest(&mut self.rng, &weights, bustle, site, sky, &m.stale);
+                let g = guest(&mut self.rng, &weights, bustle, site, sky, &m.stale, sold);
                 m.walkers.push(Walker { guest: g, t: 0.0, lane: m.passed, right: m.passed % 4 == 3, got: None, again: false });
             }
             let mut stays = None;
@@ -539,6 +592,15 @@ impl State {
                     self.money = self.money.saturating_add(paid);
                     if watched {
                         sound::play(sound::EMBER);
+                        // 3種は並んでいないと、狙う的にならない。
+                        if self.luck <= 0.0 && self.spin.is_none() && m.slots.iter().filter(|s| s.item.is_some()).count() >= 3 {
+                            let hop = HOP * HASTE.powi(self.streak as i32);
+                            // 的のちょうど反対から回り始める。
+                            let from = (RING.iter().position(|&k| k == slot).unwrap_or(0) + SLOTS / 2) % SLOTS;
+                            self.spin = Some(Spin { goal: slot, at: from as f32, hop, age: 0.0, shown: None });
+                            self.luck = self.rng.range(SPIN_REST.0, SPIN_REST.1);
+                            sound::play(sound::SELECT);
+                        }
                     }
                 } else {
                     stays = stays.or(Some(k));
@@ -553,6 +615,61 @@ impl State {
             self.machines[site] = Some(m);
         }
         self.drive();
+    }
+
+    /// 「当たり」の灯りを進める。
+    fn whirl(&mut self) {
+        if self.spin.is_none() && matches!(self.view, View::At(_)) {
+            self.luck -= STEP;
+        }
+        let Some(spin) = &mut self.spin else { return };
+        let over = match &mut spin.shown {
+            Some((t, _)) => {
+                *t += STEP;
+                *t >= SPIN_SHOW
+            }
+            None => {
+                let before = spin.at as usize;
+                spin.at += STEP / spin.hop;
+                spin.age += STEP;
+                if spin.at as usize != before {
+                    sound::play(sound::TICK);
+                }
+                spin.age >= SPIN_LIFE
+            }
+        };
+        if over {
+            self.spin = None;
+        }
+    }
+
+    /// 灯りを止める。当たれば、友だちが同じ缶を買いに駆けてくる。
+    fn stop(&mut self, site: usize) {
+        let Some(spin) = self.spin.as_mut().filter(|s| s.shown.is_none()) else { return };
+        let (hit, goal) = (spin.hits(), spin.goal);
+        spin.shown = Some((0.0, hit));
+        self.lucky = true;
+        let worth = self.machines[site].as_ref().map_or(1.0, |m| self.worth(m));
+        let Some((m, item)) = self.machines[site].as_mut().and_then(|m| m.slots[goal].item.map(|i| (m, i))).filter(|_| hit) else {
+            self.streak = 0;
+            sound::play(sound::CLICK);
+            return;
+        };
+        let friends = FRIENDS + self.streak;
+        self.streak = (self.streak + 1).min(STREAK_MAX);
+        let paid = (SHELF[item].gain as f32 * worth).round() as u64 * friends as u64;
+        self.money = self.money.saturating_add(paid);
+        m.recent[0] += paid;
+        m.love += friends as f32;
+        let likely = SITES[site].mix.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map_or(0, |x| x.0);
+        for k in 0..friends {
+            m.passed = m.passed.wrapping_add(1);
+            let person = if k % 2 == 0 { likely } else { self.rng.below(PEOPLE) };
+            let guest = Guest { person, want: item, parched: false, taste: [0.0; GOODS] };
+            m.walkers.push(Walker { guest, t: WALK * 0.35 - 0.24 * k as f32, lane: k, right: k % 3 == 2, got: Some(item), again: true });
+        }
+        self.post();
+        sound::play(if self.streak >= 3 { sound::VICTORY } else { sound::LEVEL_UP });
     }
 
     /// 開いた直後にも「毎分」が出るよう、いまの棚の売れ行きで直近1分を埋める。
@@ -621,7 +738,7 @@ impl State {
     // ── 決める ────────────────────────────────────────────
 
     pub fn go(&mut self, view: View) {
-        (self.view, self.chosen, self.held, self.leaving) = (view, None, None, 0);
+        (self.view, self.chosen, self.held, self.leaving, self.spin) = (view, None, None, 0, None);
     }
 
     /// 棚の缶を替える。待っていた客がいれば、その場で買いに来る。
@@ -725,9 +842,10 @@ impl State {
         if !self.complete() {
             return false;
         }
-        let size = self.size.get();
+        let (size, lucky) = (self.size.get(), self.lucky);
         *self = Self::settle(self.seed, self.town + 1);
         self.size.set(size);
+        self.lucky = lucky;
         true
     }
 
@@ -739,6 +857,7 @@ impl State {
         self.leaving = self.leaving.saturating_sub(1);
         self.haul = self.haul.and_then(|h| (h.age < HAUL_STEPS).then_some(Haul { age: h.age + 1, ..h }));
         self.live();
+        self.whirl();
         if self.clock.is_multiple_of(BOARD_STEPS) {
             self.post();
         }
@@ -747,7 +866,7 @@ impl State {
         match self.view {
             View::Town => {
                 if touch.pressed {
-                    if let Some(i) = (0..PLACES).find(|&i| inside(tile(view, i), x, y)) {
+                    if let Some(i) = (0..TILES).find(|&i| inside(tile(view, i), x, y)) {
                         self.go(View::At(self.place().sites[i]));
                         sound::play(sound::CLICK);
                     }
@@ -763,8 +882,14 @@ impl State {
             return;
         }
         let over = |x: f32, y: f32| slot_under(view, x, y);
+        // 回っている間は、台のどこを押しても灯りが止まる。
+        if touch.pressed && self.spin.is_some_and(|s| s.shown.is_none()) && inside(cabinet(view), x, y) {
+            self.stop(site);
+            return;
+        }
         if touch.pressed {
-            if let Some(item) = (0..GOODS).find(|&i| near(tray_at(view, i), x, y, (view.0 / 12.0).min(8.2), tray_height(view.1) * 0.24)) {
+            if let Some(i) = (0..RANGE).find(|&i| near(tray_at(view, i), x, y, (view.0 / 12.0).min(8.2), tray_height(view.1) * 0.24)) {
+                let item = self.place().goods[i];
                 self.chosen = Some(item);
                 if self.known[item] {
                     self.held = Some(Held { item, x, y, start: (x, y), moved: false });
@@ -819,7 +944,7 @@ impl Trade {
     }
 }
 
-fn guest(rng: &mut Rng, weights: &[f32; PEOPLE], total: f32, site: usize, sky: Sky, stale: &[f32; GOODS]) -> Guest {
+fn guest(rng: &mut Rng, weights: &[f32; PEOPLE], total: f32, site: usize, sky: Sky, stale: &[f32; GOODS], sold: &[usize; RANGE]) -> Guest {
     let mut pick = rng.unit() * total;
     let person = (0..PEOPLE)
         .find(|&k| {
@@ -827,7 +952,11 @@ fn guest(rng: &mut Rng, weights: &[f32; PEOPLE], total: f32, site: usize, sky: S
             pick < 0.0
         })
         .unwrap_or(0);
-    let taste = std::array::from_fn(|item| craving(person, site, sky, item) - stale[item] * BORED + rng.range(-WHIM, WHIM));
+    // この町に無い缶は、思い浮かべもしない。
+    let mut taste = [f32::NEG_INFINITY; GOODS];
+    for &item in sold {
+        taste[item] = craving(person, site, sky, item) - stale[item] * BORED + rng.range(-WHIM, WHIM);
+    }
     let want = (0..GOODS).max_by(|&a: &usize, &b: &usize| f32::total_cmp(&taste[a], &taste[b])).unwrap_or(0);
     Guest { person, want, parched: rng.unit() < PARCHED, taste }
 }
@@ -905,6 +1034,7 @@ pub fn slot_under(view: (f32, f32), x: f32, y: f32) -> Option<usize> {
     (0..SLOTS).find(|&i| near(slot_at(view, i), x, y, 9.5, half + 0.5))
 }
 
+/// 缶の棚での置き場所。`i` は仕入れられるようになる順。
 pub fn tray_at((w, h): (f32, f32), i: usize) -> (f32, f32) {
     let (pitch, tray) = ((w / 6.0).min(19.0), tray_height(h));
     let left = (w - pitch * 6.0) / 2.0;
@@ -1116,5 +1246,82 @@ mod tests {
             }
             assert!(s.money > 0, "種 {seed}");
         }
+    }
+
+    fn spinning(goal: usize) -> State {
+        let mut s = stocked([0, 1, 2, 3, 0, 1]);
+        s.spin = Some(Spin { goal, at: 0.0, hop: HOP, age: 0.0, shown: None });
+        s
+    }
+
+    fn press_machine(s: &mut State) {
+        let view = s.size.get();
+        let (x, y) = slot_at(view, 4);
+        s.step(Touch { x: x / view.0, y: y / view.1, down: true, pressed: true, released: false });
+    }
+
+    #[test]
+    fn stopping_the_light_on_the_can_brings_friends_and_missing_costs_nothing() {
+        let mut s = spinning(RING[2]);
+        s.chosen = Some(3);
+        while s.spin.unwrap().lit() != RING[2] {
+            s.step(Touch::default());
+        }
+        let before = s.money;
+        press_machine(&mut s);
+        assert_eq!((s.streak, s.lucky), (1, true));
+        assert!(s.money >= before + SHELF[2].gain as u64 * FRIENDS as u64);
+        assert_eq!(s.machines[0].as_ref().unwrap().slots[4].item, Some(0), "止める指で棚の缶は替わらない");
+        let mut miss = spinning(RING[4]);
+        press_machine(&mut miss);
+        assert_eq!((miss.streak, miss.money, miss.spin.unwrap().shown.unwrap().1), (0, 0, false));
+        watch(&mut miss, SPIN_SHOW + 0.1);
+        assert!(miss.spin.is_none());
+    }
+
+    #[test]
+    fn a_light_left_alone_goes_out_by_itself() {
+        let mut s = spinning(0);
+        s.streak = 2;
+        watch(&mut s, SPIN_LIFE + 0.1);
+        assert!(s.spin.is_none() && s.streak == 2);
+    }
+
+    #[test]
+    fn the_light_comes_around_while_watching_and_not_from_the_town() {
+        let mut seen = stocked([0, 1, 2, 3, 0, 1]);
+        let mut far = stocked([0, 1, 2, 3, 0, 1]);
+        far.go(View::Town);
+        let count = |s: &mut State| {
+            let (mut n, mut on) = (0, false);
+            for _ in 0..60 * 180 {
+                s.step(Touch::default());
+                n += u32::from(s.spin.is_some() && !on);
+                on = s.spin.is_some();
+            }
+            n
+        };
+        let (n, none) = (count(&mut seen), count(&mut far));
+        assert!((3..=6).contains(&n) && none == 0, "3分で{n}回 / 町では{none}回");
+    }
+
+    #[test]
+    fn stopping_every_light_helps_a_little_and_is_never_required() {
+        let earn = |skilled: bool| {
+            (1..=4).map(|seed| {
+                let mut s = State::new(seed);
+                (0..SLOTS).for_each(|k| assert!(s.put(0, k, k % 4)));
+                for _ in 0..60 * 900 {
+                    s.step(Touch::default());
+                    if skilled && s.spin.is_some_and(|p| p.shown.is_none() && p.age > 0.5 && p.lit() == p.goal) {
+                        press_machine(&mut s);
+                    }
+                }
+                s.money as f64
+            }).sum::<f64>()
+        };
+        let k = earn(true) / earn(false);
+        eprintln!("全部当てると{k:.2}倍");
+        assert!((1.1..1.8).contains(&k), "{k:.2}倍");
     }
 }

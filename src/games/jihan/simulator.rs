@@ -20,7 +20,7 @@ enum Style {
 
 /// 天気を均した、その場所の定番の並び。
 fn usual(s: &State, site: usize) -> [usize; SLOTS] {
-    let mut calm = State::new(s.seed);
+    let mut calm = State::settle(s.seed, s.town);
     calm.known = s.known;
     calm.machines[site] = Some(Machine::default());
     best_shelves(&calm, site, 1)
@@ -83,7 +83,7 @@ fn full_town(seed: u32, style: Style, days: u32) -> f64 {
     while let Some(b) = s.next_buys().into_iter().flatten().next() {
         s.buy(b);
     }
-    for p in 0..PLACES {
+    for p in s.place().sites {
         let first = usual(&s, p);
         arrange(&mut s, p, first);
         s.machines[p].as_mut().unwrap().love = 5_000.0;
@@ -158,9 +158,9 @@ fn a_second_truck_and_a_deeper_shelf_are_worth_having() {
         mean((1..=4).map(|seed| {
             let mut s = State::new(seed);
             s.money = 1_000_000_000;
-            (1..PLACES).for_each(|p| assert!(s.buy(Buy::Site(p))));
+            s.place().sites.iter().skip(1).for_each(|&p| assert!(s.buy(Buy::Site(p))));
             (1..trucks).for_each(|_| assert!(s.buy(Buy::Truck)));
-            for p in 0..PLACES {
+            for p in s.place().sites {
                 let first = usual(&s, p);
                 arrange(&mut s, p, first);
             }
@@ -203,17 +203,17 @@ fn report() {
         }
     }
     eprintln!("30分おき: {log}");
-    for (p, site) in SITES.iter().enumerate() {
+    for (town, p) in (0..4).flat_map(|t| State::settle(3, t).place().sites.map(|p| (t, p))) {
         for sky in [Sky::Hot, Sky::Mild, Sky::Rain, Sky::Cold] {
-            let mut calm = State::new(3);
-            calm.known = [true; GOODS];
+            let mut calm = State::settle(3, town);
+            calm.place().goods.iter().for_each(|&g| calm.known[g] = true);
             calm.machines[p] = Some(Machine::default());
-            let i = (1..200).find(|&i| calm.sky(i) == sky).unwrap();
+            let Some(i) = (1..200).find(|&i| calm.sky(i) == sky) else { continue };
             while calm.now() < i {
                 calm.time += 100.0;
             }
             let names: Vec<_> = best_shelves(&calm, p, 1).map(|i| SHELF[i].name).to_vec();
-            eprintln!("{} {sky:?} 人出{:.0}: {}", site.name, calm.crowd(p, i, &Default::default()), names.join(" "));
+            eprintln!("町{town} {} {sky:?} 人出{:.0}: {}", SITES[p].name, calm.crowd(p, i, &Default::default()), names.join(" "));
         }
     }
     let skies: String = (0..60).map(|d| match s.sky(d) { Sky::Hot => '暑', Sky::Mild => '並', Sky::Rain => '雨', Sky::Cold => '寒', Sky::Snow => '雪' }).collect();

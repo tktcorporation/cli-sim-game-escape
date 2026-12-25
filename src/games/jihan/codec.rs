@@ -11,6 +11,8 @@ const MAX_TIME: f64 = 1e9;
 const MAX_MONEY: u64 = 1_000_000_000_000_000_000;
 const MAX_TOWN: u32 = 999;
 const MAX_LOVE: f32 = 1e12;
+/// 何も入れていない棚の印。
+const NOTHING: usize = 99;
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -32,12 +34,13 @@ struct SaveData {
     machines: Vec<Option<Kept>>,
     trucks: usize,
     seed: u32,
+    lucky: bool,
     clock: Clock,
 }
 
 pub fn encode(s: &State, clock: Clock) -> Option<String> {
     let keep = |m: &Machine| Kept {
-        slots: m.slots.iter().map(|x| (x.item.unwrap_or(GOODS), x.left)).collect(),
+        slots: m.slots.iter().map(|x| (x.item.unwrap_or(NOTHING), x.left)).collect(),
         love: m.love,
         wishes: m.wishes.clone(),
         stale: m.stale.to_vec(),
@@ -51,6 +54,7 @@ pub fn encode(s: &State, clock: Clock) -> Option<String> {
         machines: s.machines.iter().map(|m| m.as_ref().map(keep)).collect(),
         trucks: s.trucks.len(),
         seed: s.seed,
+        lucky: s.lucky,
         clock,
     })
     .ok()
@@ -60,19 +64,20 @@ pub fn decode(json: &str) -> Option<(State, Clock)> {
     let data: SaveData = serde_json::from_str(json).ok()?;
     let mut s = State::settle(data.seed, data.town.min(MAX_TOWN));
     (s.time, s.money) = (data.time.clamp(0.0, MAX_TIME), data.money.min(MAX_MONEY));
+    s.lucky = data.lucky;
     for (i, known) in data.known.into_iter().enumerate().take(GOODS) {
-        s.known[i] |= known;
+        s.known[i] |= known && s.place().goods.contains(&i);
     }
     for (i, kept) in data.machines.into_iter().enumerate().take(PLACES) {
-        let Some(kept) = kept else { continue };
+        let Some(kept) = kept.filter(|_| s.place().sites.contains(&i)) else { continue };
         let mut m = Machine::default();
         m.love = kept.love.clamp(0.0, MAX_LOVE);
         for (slot, (item, left)) in m.slots.iter_mut().zip(kept.slots) {
-            if item < GOODS {
+            if s.place().goods.contains(&item) {
                 *slot = Slot { item: Some(item), left: left.min(MAX_DEPTH) };
             }
         }
-        m.wishes = kept.wishes.into_iter().filter(|w| w.0 < PEOPLE && w.1 < GOODS).take(WISHES).collect();
+        m.wishes = kept.wishes.into_iter().filter(|w| w.0 < PEOPLE && s.place().goods.contains(&w.1)).take(WISHES).collect();
         for (mine, worn) in m.stale.iter_mut().zip(kept.stale) {
             *mine = worn.clamp(0.0, BORED_MAX);
         }

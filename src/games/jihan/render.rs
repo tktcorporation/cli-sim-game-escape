@@ -9,10 +9,10 @@ use crate::games::kit::ui::{self, FAINT, GOLD, GOOD, QUIET, TEXT};
 use crate::games::kit::away;
 use crate::input::ClickState;
 
-use super::art::{self, bubble, can, coin, dweller, heart, omen, person, steam, tiny, Air, Brush, Clip, Look, COIN, FRESH, RED, WHITE};
-use super::goods::{GOODS, PEOPLE, PLACES, SHELF, SITES};
+use super::art::{self, bubble, can, coin, dweller, heart, omen, person, steam, tiny, Air, Land, Brush, Clip, Look, COIN, FRESH, RED, WHITE};
+use super::goods::{GOODS, PEOPLE, SHELF, SITES, TILES};
 use super::logic::{
-    cabinet, hour, shelf_gap, slot_at, slot_under, tile, tray_at, tray_height, Buy, State, Truck, View, Walker, BAND, BORED_MAX, DOCK, HAUL_STEPS, LIFT, STAND, WALK,
+    cabinet, hour, shelf_gap, slot_at, slot_under, tile, tray_at, tray_height, Buy, State, Truck, View, Walker, BAND, BORED_MAX, DOCK, HAUL_STEPS, LIFT, SPIN_SHOW, STAND, STREAK_MAX, WALK,
 };
 use super::{BUY_GOOD, BUY_HERE, BUY_SITE, BUY_TRUCK, MOVE_ON, TO_TOWN};
 
@@ -216,7 +216,7 @@ fn town(s: &State, dots: &mut DotField, view: (f32, f32)) {
     for i in 0..OUTLOOK {
         omen(&mut b, view.0 * (i as f32 * 2.0 + 1.0) / (2.0 * OUTLOOK as f32), 15.5, s.forecast(i).0, [1.0, 1.0, 0.72, 0.50][i as usize], sc.time);
     }
-    for i in 0..PLACES {
+    for i in 0..TILES {
         window(s, i, &mut b, view, &sc);
     }
 }
@@ -227,8 +227,9 @@ fn window(s: &State, i: usize, b: &mut Brush, view: (f32, f32), sc: &Scene) {
     let site = s.place().sites[i];
     b.clip = (x as i32 + 1, y as i32 + 1, (x + w) as i32 - 1, (y + h) as i32 - 1);
     let ground = y + h - 7.0;
+    let land = Land::of(s.town);
     art::heaven(b, sc.t, sc.air, sc.time, site as u32 + 20);
-    art::street(b, site, sc.t, sc.time, ground);
+    art::street(b, site, land, sc.t, sc.air, sc.time, ground);
     let Some(m) = &s.machines[site] else {
         let (l, top, r, bottom) = b.clip;
         for py in top..bottom {
@@ -242,7 +243,7 @@ fn window(s: &State, i: usize, b: &mut Brush, view: (f32, f32), sc: &Scene) {
     // 自販機。6つの小さな灯りが棚で、売り切れると赤くなる。
     let (mx, top) = (x + w * 0.68, ground - 17.0);
     b.glow(mx, ground - 8.0, 20.0, [0.72, 0.84, 1.0], 0.55 * (1.0 - 0.6 * art::daylight(sc.t)));
-    b.block(mx - 7.0, top, mx + 7.0, ground + 1.0, [0.80, 0.22, 0.24]);
+    b.block(mx - 7.0, top, mx + 7.0, ground + 1.0, land.body());
     b.block(mx - 6.0, top + 1.0, mx + 6.0, top + 12.0, [0.88, 0.93, 1.0]);
     b.block(mx - 4.0, ground - 3.0, mx + 4.0, ground - 1.0, [0.16, 0.07, 0.09]);
     for (k, slot) in m.slots.iter().enumerate() {
@@ -336,7 +337,7 @@ fn corner(s: &State, site: usize, dots: &mut DotField, view: (f32, f32)) {
     let owned = s.machines[site].as_ref();
     let mut b = Brush { field: dots, clip: (0, 0, view.0 as i32, if owned.is_none() { view.1 as i32 } else { floor as i32 }) };
     art::heaven(&mut b, sc.t, sc.air, time, site as u32 + 20);
-    art::street(&mut b, site, sc.t, time, ground);
+    art::street(&mut b, site, Land::of(s.town), sc.t, sc.air, time, ground);
     if s.festival(s.now()) == Some(site) {
         art::lanterns(&mut b, 9.0, time);
     }
@@ -382,6 +383,7 @@ fn corner(s: &State, site: usize, dots: &mut DotField, view: (f32, f32)) {
     b.clip = whole(view);
     tray(s, site, &mut b, view, time);
     hint(s, site, &mut b, view, time);
+    spin(s, &mut b, view, time);
     if let Some(h) = s.held.filter(|h| h.moved) {
         b.glow(h.x, h.y - LIFT, 13.0, SHELF[h.item].color(), 0.35);
         can(&mut b, h.x, h.y - LIFT, h.item, FRESH);
@@ -391,11 +393,19 @@ fn corner(s: &State, site: usize, dots: &mut DotField, view: (f32, f32)) {
 fn machine(s: &State, place: usize, b: &mut Brush, view: (f32, f32), day: f32, time: f32) {
     let (x, y, w, h) = cabinet(view);
     b.glow(x + w / 2.0, y + h * 0.45, w * 0.95, [0.72, 0.84, 1.0], 0.40 * (1.0 - 0.6 * day));
-    let red = [0.82, 0.23, 0.25];
+    let land = Land::of(s.town);
+    let body = land.body();
     for py in 0..h as i32 {
         for px in 0..w as i32 {
             let round = if px == 0 || px == w as i32 - 1 { 0.62 } else if py == 0 { 1.2 } else { 1.0 - 0.18 * py as f32 / h };
-            b.dot(x as i32 + px, y as i32 + py, red.map(|c: f32| (c * round).min(1.0)));
+            b.dot(x as i32 + px, y as i32 + py, body.map(|c: f32| (c * round).min(1.0)));
+        }
+    }
+    if land == Land::North {
+        // 屋根に積もった雪。
+        for px in 0..w as i32 {
+            let deep = 1.6 + 0.9 * (px as f32 * 0.31).sin() + 0.5 * (px as f32 * 0.9).sin();
+            b.block(x + px as f32, y - deep, x + px as f32 + 1.0, y + 1.0, WHITE.map(|v| v * (0.62 + 0.36 * day)));
         }
     }
     let gap = shelf_gap((x, y, w, h));
@@ -433,6 +443,67 @@ fn machine(s: &State, place: usize, b: &mut Brush, view: (f32, f32), day: f32, t
     }
 }
 
+/// 「当たり」の灯り。的の棚は金の枠で光り、灯りが棚から棚へ跳ぶ。
+fn spin(s: &State, b: &mut Brush, view: (f32, f32), time: f32) {
+    let Some(p) = &s.spin else { return };
+    let frame = cabinet(view);
+    let half = shelf_gap(frame) / 2.0;
+    let ring = |b: &mut Brush, i: usize, c: Rgb, thick: f32| {
+        let (cx, cy) = slot_at(view, i);
+        let (l, t, r, u) = (cx - 9.0, cy - half, cx + 10.0, cy + half + 1.0);
+        for (x0, y0, x1, y1) in [(l, t, r, t + thick), (l, u - thick, r, u), (l, t, l + thick, u), (r - thick, t, r, u)] {
+            b.block(x0, y0, x1, y1, c);
+        }
+    };
+    let (gx, gy) = slot_at(view, p.goal);
+    match p.shown {
+        None => {
+            // 台の頭の灯りも、一緒に色を変える。
+            let (x, y, w, _) = frame;
+            for k in 0..9 {
+                let on = (k + (time * 9.0) as i32) % 3 == 0;
+                b.block(x + 4.0 + k as f32 * (w - 8.0) / 9.0, y + 2.0, x + 9.0 + k as f32 * (w - 8.0) / 9.0, y + 5.0, if on { COIN } else { [0.98, 0.45, 0.35] });
+            }
+            b.glow(gx, gy, 15.0, COIN, 0.30 + 0.12 * (time * 8.0).sin());
+            ring(b, p.goal, [1.0, 0.72, 0.20], 1.0);
+            let (lx, ly) = slot_at(view, p.lit());
+            b.glow(lx, ly, 14.0, if p.lit() == p.goal { COIN } else { [0.35, 0.65, 1.0] }, 0.55);
+            ring(b, p.lit(), if p.lit() == p.goal { [1.0, 0.86, 0.30] } else { [0.22, 0.50, 1.0] }, 2.0);
+            if !s.lucky {
+                // 灯りが的に来た時に、指が台を押す。
+                let press = if p.lit() == p.goal { 0.0 } else { 5.0 };
+                let ink: Rgb = [1.0, 0.86, 0.72];
+                b.block(gx + 2.0, gy + 5.0 + press, gx + 5.0, gy + 15.0 + press, ink);
+                b.block(gx + 1.0, gy + 11.0 + press, gx + 10.0, gy + 19.0 + press, ink.map(|c| c * 0.92));
+            }
+        }
+        Some((t, true)) => {
+            let k = t / SPIN_SHOW;
+            b.glow(gx, gy, 16.0 + 26.0 * k, COIN, 0.8 * (1.0 - k));
+            ring(b, p.goal, if (t * 10.0) as i32 % 2 == 0 { WHITE } else { COIN }, 2.0);
+            for n in 0..(8 + 4 * s.streak) {
+                let a = n as f32 * 2.4;
+                let (out, fall) = ((14.0 + 22.0 * art::hash(n + 40)) * (1.0 - (1.0 - k).powi(2)), 16.0 * k * k);
+                let (px, py) = (gx + a.cos() * out, gy + a.sin() * out + fall);
+                let hue = [COIN, [1.0, 0.45, 0.55], [0.45, 0.80, 1.0], WHITE][n as usize % 4];
+                b.block(px, py, px + 2.0, py + 2.0, hue.map(|c| c * (1.0 - 0.6 * k)));
+            }
+        }
+        Some((t, false)) => {
+            let c = [0.46, 0.50, 0.58];
+            if t < SPIN_SHOW * 0.6 {
+                ring(b, p.lit(), c, 2.0);
+            }
+        }
+    }
+    // 続けて当てた数だけ、台の上に星が並ぶ。
+    let (x, y, ..) = frame;
+    for k in 0..s.streak.min(STREAK_MAX) {
+        b.disc(x + 7.0 + 6.0 * k as f32, y - 5.0, 1.9, COIN);
+        b.glow(x + 7.0 + 6.0 * k as f32, y - 5.0, 5.0, COIN, 0.5);
+    }
+}
+
 /// 買えずに待っている客。欲しい物を思い浮かべて、台の脇に立つ。
 fn waiting(wishes: &[(usize, usize)], b: &mut Brush, left: f32, ground: f32, time: f32) {
     let room = ((left + 8.0) / 17.0) as usize;
@@ -449,8 +520,8 @@ fn tray(s: &State, place: usize, b: &mut Brush, view: (f32, f32), time: f32) {
     b.block(0.0, floor, view.0, view.1, [0.075, 0.078, 0.115]);
     b.block(0.0, floor, view.0, floor + 1.0, [0.22, 0.23, 0.32]);
     let stale = s.machines[place].as_ref().map_or([0.0; GOODS], |m| m.stale);
-    for (item, &bored) in stale.iter().enumerate() {
-        let (x, y) = tray_at(view, item);
+    for (i, &item) in s.place().goods.iter().enumerate() {
+        let ((x, y), bored) = (tray_at(view, i), stale[item]);
         if s.chosen == Some(item) {
             b.block(x - 7.0, y - 11.0, x + 8.0, y + 10.0, [0.24, 0.22, 0.16]);
             b.block(x - 7.0, y + 9.0, x + 8.0, y + 10.0, COIN);
