@@ -104,6 +104,7 @@ clippy の `disallowed_methods` で禁止済み（`clippy.toml` 参照）。ア�
 画面は端末セルである。見た目の判断は `TestBackend` のバッファを文字列として
 取り出し、そのテキストで行う。ブラウザのスクリーンショットや画面録画に
 変換しない。画像は Braille 盤面の点を潰し、読む側のトークンも食う。
+例外は、試作を通しで遊ばせて面白さを見るとき（`.claude/skills/idle-game/playtest.md`）。
 
 手順とコマンドは `.claude/rules/project/cli-ui-inspection.md`。
 
