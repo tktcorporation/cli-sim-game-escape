@@ -220,29 +220,29 @@ pub struct Pose {
     pub lean: f32,
     /// 置いた直後の弾み (1 → 0)。
     pub hop: f32,
-    pub asleep: bool,
+    pub ghost: bool,
     /// つままれて浮いている高さ (点)。
     pub lift: f32,
 }
 
 pub fn piece(d: &mut DotField, k: Kind, cx: f32, cy: f32, c: f32, time: f32, p: Pose) {
-    let dark = if p.asleep { 0.46 } else { 1.0 };
+    let dark = if p.ghost { 0.46 } else { 1.0 };
     let squash = 1.0 + 0.22 * (p.hop * 9.0).sin() * p.hop;
     let size = c * 0.9 * squash;
     let foot = cy + c * 0.46 - p.lift;
     if p.lift > 0.0 {
         shadow(d, cx, cy + c * 0.40, c * 0.36, 0.5);
     }
-    let dye = |ink: Rgb| if p.asleep { mix(ink.map(|v| v * dark), [0.16, 0.18, 0.30], 0.45) } else { ink };
+    let dye = |ink: Rgb| if p.ghost { mix(ink.map(|v| v * dark), [0.16, 0.18, 0.30], 0.45) } else { ink };
     match sprite::art(k) {
         Some(art) => {
-            let sway = if p.asleep { 0.0 } else { breeze(k, time, cx) };
+            let sway = if p.ghost { 0.0 } else { breeze(k, time, cx) };
             blit(d, art, cx, foot, size, p.lean + sway * c / 18.0, dye);
         }
         None if k == Kind::Sea => {}
         None => pool(d, cx + p.lean * 0.5, cy - p.lift, size / 0.9, time, dark, k == Kind::Spring),
     }
-    if p.asleep || c < 10.0 {
+    if p.ghost || c < 10.0 {
         return;
     }
     let u = c / 18.0;
@@ -300,28 +300,16 @@ fn shadow(d: &mut DotField, cx: f32, cy: f32, r: f32, strength: f32) {
     }
 }
 
-/// 足元に並ぶ、重なった相性の数。3つで満開。
-pub fn pips(d: &mut DotField, cx: f32, cy: f32, c: f32, n: u32, bloom: u32, time: f32) {
+/// 違う相性がいくつも重なった駒の、足元の輪。
+pub fn halo(d: &mut DotField, cx: f32, cy: f32, c: f32, time: f32) {
     let u = (c / 18.0).round().max(1.0);
     if c < 10.0 {
-        if n >= bloom {
-            d.glow(cx, cy, c * 0.8, GOLD, 0.45);
-        }
-        return;
-    }
-    if n >= bloom {
+        d.glow(cx, cy, c * 0.8, GOLD, 0.45);
+    } else {
         for k in 0..6 {
             let a = time * 1.1 + k as f32 / 6.0 * TAU;
             let (x, y) = (cx + a.cos() * c * 0.47, cy + c * 0.34 + a.sin() * c * 0.15);
             d.glow(x, y, 2.6 * u, kit::rainbow(time * 0.2 + k as f32 / 6.0), 0.9);
-        }
-    }
-    let y = (cy + c * 0.46) as i32;
-    let left = cx - (n as f32 * 3.0 - 1.0) * u / 2.0;
-    for k in (0..n).filter(|_| n < bloom) {
-        let x = (left + k as f32 * 3.0 * u).round() as i32;
-        for (dx, dy) in (0..(2 * u as i32).pow(2)).map(|i| (i % (2 * u as i32), i / (2 * u as i32))) {
-            d.set(x + dx, y + dy, [1.0, 0.92, 0.70]);
         }
     }
 }
@@ -593,17 +581,6 @@ fn puff(d: &mut DotField, cx: f32, cy: f32, r: f32, c: Rgb, k: f32) {
 
 // ── 性質の印 ───────────────────────────────────────────
 
-/// 相性の一部始終を描かない所に置く、2色の結び目。
-pub fn knot(d: &mut DotField, law: usize, a: (f32, f32), b: (f32, f32), c: f32, time: f32, salt: u32) {
-    let u = c / 18.0;
-    let (x, y) = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
-    let (p, q) = LAWS[law].pair;
-    let t = time * 1.8 + hash(salt) * TAU;
-    let (dx, dy) = (t.cos() * 2.6 * u, t.sin() * 2.6 * u);
-    d.glow(x + dx, y + dy, 3.2 * u, p.tone(), 0.9);
-    d.glow(x - dx, y - dy, 3.2 * u, q.tone(), 0.9);
-}
-
 const MARKS: [[u16; 7]; TRAITS] = [
     [0b0001000, 0b0101010, 0b0011100, 0b1110111, 0b0011100, 0b0101010, 0b0001000],
     [0b0001000, 0b0001000, 0b0011100, 0b0111110, 0b0110110, 0b0111010, 0b0011100],
@@ -642,16 +619,6 @@ pub fn riddle(d: &mut DotField, x: i32, y: i32, scale: i32) {
     bits(d, PUZZLE, x, y, [0.92, 0.92, 0.96], scale);
 }
 
-pub fn flower(d: &mut DotField, x: i32, y: i32, scale: i32) {
-    let bloom: [&[u8; 5]; 5] = [b".ppp.", b"ppopp", b"pooop", b"ppopp", b".ppp."];
-    for (dy, row) in bloom.iter().enumerate() {
-        for (dx, &c) in row.iter().enumerate().filter(|(_, &c)| c != b'.') {
-            let tone = if c == b'p' { [1.0, 0.62, 0.80] } else { GOLD };
-            (0..scale * scale).for_each(|i| d.set(x + dx as i32 * scale + i % scale, y + dy as i32 * scale + i / scale, tone));
-        }
-    }
-}
-
 /// 角の丸い札。
 pub fn plate(d: &mut DotField, x: i32, y: i32, w: i32, h: i32, c: Rgb, opacity: f32) {
     for dy in 0..h {
@@ -660,8 +627,41 @@ pub fn plate(d: &mut DotField, x: i32, y: i32, w: i32, h: i32, c: Rgb, opacity: 
     }
 }
 
+/// 「合う」の印。
+pub fn heart(d: &mut DotField, x: i32, y: i32, scale: i32) {
+    small(d, [0b01010, 0b11111, 0b11111, 0b01110, 0b00100], x, y, [1.0, 0.46, 0.58], scale);
+}
+
+/// お金の印。真ん中に溝のある硬貨。
+pub fn coin(d: &mut DotField, x: i32, y: i32, scale: i32) {
+    small(d, [0b01110, 0b11011, 0b11011, 0b11011, 0b01110], x, y, [1.0, 0.86, 0.36], scale);
+}
+
+fn small(d: &mut DotField, shape: [u8; 5], x: i32, y: i32, tone: Rgb, scale: i32) {
+    for (dy, bits) in shape.into_iter().enumerate() {
+        for dx in (0..5).filter(|k| bits >> (4 - k) & 1 == 1) {
+            (0..scale * scale).for_each(|i| d.set(x + dx * scale + i % scale, y + dy as i32 * scale + i / scale, tone));
+        }
+    }
+}
+
 /// 最初の一手を示す手。
 pub fn hand(d: &mut DotField, x: f32, y: f32, u: f32) {
-    const HAND: [&str; 8] = ["..kk....", ".k##k...", ".k##k...", ".k##kkk.", ".k##k#kk", "kk######", "k#######", ".k#####k"];
-    stand(d, &HAND, x + 2.0 * u, y + 8.0 * u.round().max(1.0), WHITE, false, u);
+    const HAND: [&str; 13] = [
+        "...kk.......",
+        "..k##k......",
+        "..k##k......",
+        "..k##kkk....",
+        "..k##k##kk..",
+        "kkk##k##k#kk",
+        "k##k#######k",
+        "k##########k",
+        ".k#########k",
+        "..k########k",
+        "..k#######k.",
+        "...k######k.",
+        "...kkkkkkkk.",
+    ];
+    // 指先が (x, y) に来るように置く。
+    stand(d, &HAND, x + 2.0 * u, y + 13.0 * u, WHITE, false, u);
 }

@@ -18,9 +18,11 @@ const NEIGHBOR: f64 = 0.02;
 /// 客が次に来るまで (秒) と、同時に待つ人数。
 const VISIT: (f32, f32) = (26.0, 44.0);
 pub const GUESTS: usize = 3;
+/// 客が来始める相性の数。並べる・見つける・買うを一通り覚えてから、願いを持ち込む。
+const WELCOME: u32 = 5;
 /// 街の土地の値段。先へ行くほど、一度に開く広さも増える。
 const FIRST_PRICE: f64 = 12.0;
-const TOWN_GROWTH: f64 = 2.75;
+const TOWN_GROWTH: f64 = 2.6;
 const WIDE_PRICE: f64 = 350_000.0;
 const WIDE_GROWTH: f64 = 1.85;
 
@@ -29,10 +31,6 @@ const WIDE_GROWTH: f64 = 1.85;
 pub enum Wish {
     /// `with` の性質を持つ、まだ見ぬ相性。来た時は `knew` 通り知られていた。
     New { with: Trait, knew: u32 },
-    /// 知っている相性を、同時に `n` か所。
-    Many { law: usize, n: u32 },
-    /// 満開の駒を `n` 個。
-    Bloom { n: u32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -79,9 +77,7 @@ pub struct Haul {
 pub struct State {
     pub open: [bool; PLOTS],
     pub ground: Vec<Option<Kind>>,
-    /// まだ眠っている物。触れるか、隣に何かを置くまで響き合わない。
     /// 土地を開いただけで相性が見つかると、当てた手応えが無くなるため。
-    pub asleep: Vec<bool>,
     pub money: f64,
     pub time: f64,
     /// 見つけた相性 (ビット)。
@@ -104,14 +100,13 @@ impl State {
         let mut s = Self {
             open: [false; PLOTS],
             ground: vec![None; CELLS],
-            asleep: vec![false; CELLS],
             money: 0.0,
             time: 0.0,
             found: 0,
             wide: false,
             people: 0,
             guests: vec![],
-            next_guest: 60.0,
+            next_guest: 12.0,
             links: vec![],
             pips: vec![0; CELLS],
             rate: 0.0,
@@ -120,7 +115,6 @@ impl State {
             rng: Rng::new(seed),
         };
         s.reveal(0);
-        s.asleep.fill(false);
         s.tally();
         s.events.clear();
         s
@@ -142,7 +136,6 @@ impl State {
         self.open[p] = true;
         for c in (0..CELLS).filter(|&c| plot(c) == Some(p)) {
             self.ground[c] = piece(c);
-            self.asleep[c] = piece(c).is_some();
         }
     }
 
@@ -163,23 +156,9 @@ impl State {
             return false;
         }
         self.ground.swap(from, to);
-        self.asleep.swap(from, to);
-        for c in [from, to].into_iter().chain(beside(to)) {
-            self.asleep[c] = false;
-        }
-        if self.ground[from].is_some() {
-            beside(from).for_each(|c| self.asleep[c] = false);
-        }
         self.tally();
         self.whisper(to);
         true
-    }
-
-    /// 開いた土地で眠っている駒を、触れて起こす。
-    pub fn wake(&mut self, cell: usize) {
-        if self.ground[cell].is_some() && std::mem::take(&mut self.asleep[cell]) {
-            self.tally();
-        }
     }
 
     /// 置いた駒と響き合えるのに、1歩だけ離れている相手を知らせる。
@@ -198,9 +177,9 @@ impl State {
         let old = std::mem::take(&mut self.links);
         let was = std::mem::replace(&mut self.pips, vec![0; CELLS]);
         for a in 0..CELLS {
-            let Some(ka) = self.ground[a].filter(|_| !self.asleep[a]) else { continue };
+            let Some(ka) = self.ground[a] else { continue };
             for b in beside(a).filter(|&b| b > a) {
-                let Some(kb) = self.ground[b].filter(|_| !self.asleep[b]) else { continue };
+                let Some(kb) = self.ground[b] else { continue };
                 for (&ta, &tb) in ka.traits().iter().flat_map(|x| kb.traits().iter().map(move |y| (x, y))) {
                     let Some(law) = law_of(ta, tb) else { continue };
                     let link = Link { a, b, law };
@@ -254,9 +233,24 @@ impl State {
         }
     }
 
-    /// 今の街に接していて、買える土地。街の外は、画面が引くまで見えない。
+    /// 今買える土地。出だしは、覚えることが1つずつ増えるように、見せる数を絞る。
     pub fn for_sale(&self, p: usize) -> bool {
-        !self.open[p] && (p < TOWN_PLOTS || self.wide) && (0..CELLS).filter(|&c| plot(c) == Some(p)).any(|c| beside(c).any(|n| self.is_open(n)))
+        if self.open[p] || (p >= TOWN_PLOTS && !self.wide) {
+            return false;
+        }
+        if self.opened() <= LESSONS.len() {
+            let shown = if self.found == 0 { 0 } else { self.opened().min(2) };
+            return LESSONS.iter().filter(|&&l| !self.open[l]).take(shown).any(|&l| l == p);
+        }
+        let near = |p: usize| !self.open[p] && (0..CELLS).filter(|&c| plot(c) == Some(p)).any(|c| beside(c).any(|n| self.is_open(n)));
+        if !self.wide {
+            return near(p);
+        }
+        // 街の外は、方角ごとに1つ、その方角へ踏み出したら2つまで。値札の壁にせず、
+        // どちらへ伸ばすかを選ばせる。
+        let side = |p: usize| (0..CELLS).find(|&c| plot(c) == Some(p)).map(biome);
+        let shown = if (TOWN_PLOTS..PLOTS).any(|q| self.open[q] && side(q) == side(p)) { 2 } else { 1 };
+        near(p) && (TOWN_PLOTS..p).filter(|&q| side(q) == side(p) && near(q)).count() < shown
     }
 
     pub fn buy(&mut self, p: usize) -> bool {
@@ -286,6 +280,7 @@ impl State {
         (0..LAWS.len()).filter(|&l| self.knows(l) && (LAWS[l].pair.0 == t || LAWS[l].pair.1 == t)).count() as u32
     }
 
+    #[cfg(test)]
     pub fn blooms(&self) -> u32 {
         (0..CELLS).filter(|&c| self.pips[c] >= BLOOM).count() as u32
     }
@@ -293,8 +288,6 @@ impl State {
     pub fn granted(&self, w: Wish) -> bool {
         match w {
             Wish::New { with, knew } => self.known_with(with) > knew,
-            Wish::Many { law, n } => self.count_links(law) >= n,
-            Wish::Bloom { n } => self.blooms() >= n,
         }
     }
 
@@ -320,28 +313,43 @@ impl State {
             .collect()
     }
 
+    /// まだ見ぬ相性が起きる1手。空きマスへ運ぶ、一番近い物を選ぶ。勧めた通りにして
+    /// 稼ぎが減ると手本を信じられなくなるので、減る手は出さない。
+    /// `only` を渡すと、その駒でできる1手に限る。
+    pub fn suggest(&self, only: Option<usize>) -> Option<(usize, usize)> {
+        let fresh = |a: Kind, b: Kind| a.traits().iter().any(|&x| b.traits().iter().any(|&y| law_of(x, y).is_some_and(|l| !self.knows(l))));
+        let hits = |from: usize, to: usize, k: Kind| beside(to).any(|n| n != from && self.is_open(n) && self.ground[n].is_some_and(|o| fresh(k, o)));
+        let mut ways: Vec<(usize, usize)> = (0..CELLS)
+            .filter(|&c| self.movable(c) && only.is_none_or(|o| o == c))
+            .filter_map(|from| {
+                let k = self.ground[from]?;
+                let to = (0..CELLS).filter(|&c| self.is_open(c) && self.ground[c].is_none() && hits(from, c, k)).min_by_key(|&c| steps(from, c))?;
+                Some((from, to))
+            })
+            .collect();
+        ways.sort_by_key(|&(a, b)| steps(a, b));
+        ways.into_iter().find(|&(a, b)| self.pays(a, b))
+    }
+
+    /// 動かしても、今の稼ぎを下回らないか。
+    fn pays(&self, from: usize, to: usize) -> bool {
+        let mut after = self.clone();
+        after.shift(from, to) && after.rate >= self.rate
+    }
+
     fn invite(&mut self) {
-        let fresh = self.reachable();
-        let taken = |g: &Guest, l: usize| match g.wish {
-            Wish::New { with, .. } => LAWS[l].pair.0 == with || LAWS[l].pair.1 == with,
-            Wish::Many { law, .. } => law == l,
-            Wish::Bloom { .. } => false,
+        // 願いは、まだ見ぬ相性だけ。今の並びを崩させる注文は、稼ぎを減らす頼みになってしまう。
+        let taken = |g: &Guest, l: usize| {
+            let Wish::New { with, .. } = g.wish;
+            LAWS[l].pair.0 == with || LAWS[l].pair.1 == with
         };
-        let fresh: Vec<usize> = fresh.into_iter().filter(|&l| !self.guests.iter().any(|g| taken(g, l))).collect();
-        let known: Vec<usize> = (0..LAWS.len()).filter(|&l| self.knows(l) && !self.guests.iter().any(|g| taken(g, l))).collect();
-        let pick = self.rng.unit();
-        let wish = if !fresh.is_empty() && (pick < 0.5 || known.is_empty()) {
-            let pair = LAWS[fresh[self.rng.below(fresh.len())]].pair;
-            let with = if self.rng.unit() < 0.5 { pair.0 } else { pair.1 };
-            Wish::New { with, knew: self.known_with(with) }
-        } else if pick < 0.75 && !self.guests.iter().any(|g| matches!(g.wish, Wish::Bloom { .. })) {
-            Wish::Bloom { n: self.blooms() + 1 }
-        } else if !known.is_empty() {
-            let law = known[self.rng.below(known.len())];
-            Wish::Many { law, n: self.count_links(law) + 1 + u32::from(self.rng.unit() < 0.4) }
-        } else {
+        let fresh: Vec<usize> = self.reachable().into_iter().filter(|&l| !self.guests.iter().any(|g| taken(g, l))).collect();
+        if fresh.is_empty() {
             return;
-        };
+        }
+        let pair = LAWS[fresh[self.rng.below(fresh.len())]].pair;
+        let with = if self.rng.unit() < 0.5 { pair.0 } else { pair.1 };
+        let wish = Wish::New { with, knew: self.known_with(with) };
         let face = self.rng.roll() % 1000;
         self.guests.push(Guest { wish, face, stay: PATIENCE });
         self.events.push(Event::Arrived);
@@ -354,7 +362,7 @@ impl State {
         self.money += self.rate * dt as f64;
         self.guests.iter_mut().for_each(|g| g.stay -= dt);
         self.guests.retain(|g| g.stay > 0.0);
-        if self.guests.len() < GUESTS {
+        if self.guests.len() < GUESTS && self.found_count() >= WELCOME {
             self.next_guest -= dt;
             if self.next_guest <= 0.0 {
                 self.next_guest = self.rng.range(VISIT.0, VISIT.1);
@@ -405,7 +413,6 @@ mod tests {
             let mut s = bare();
             s.ground[HOME] = Some(Kind::Lamp);
             beside(HOME).zip(k).for_each(|(c, k)| s.ground[c] = Some(k));
-            s.asleep = vec![false; CELLS];
             s.tally();
             s.earns(HOME)
         };
@@ -429,16 +436,49 @@ mod tests {
         assert!(!s.events.iter().any(|e| matches!(e, Event::Near { .. })));
     }
 
-    #[test]
-    fn opened_land_sleeps_until_a_hand_reaches_it() {
+    /// 最初の相性を見つけ、街を開き切るまで買う。
+    fn whole_town() -> State {
         let mut s = State::new(1);
+        s.shift(HOME - 1, HOME);
         while !s.wide {
             s.money = 1e9;
             let p = (0..PLOTS).find(|&p| s.for_sale(p)).unwrap();
+            assert!(p < TOWN_PLOTS);
             s.buy(p);
         }
-        assert_eq!((s.found, s.links.len()), (0, 0));
-        assert!(s.shift(HOME - 1, HOME) && s.found_count() > 0);
+        s
+    }
+
+    #[test]
+    fn the_first_lessons_come_one_at_a_time() {
+        let mut s = State::new(1);
+        let shown = |s: &State| (0..PLOTS).filter(|&p| s.for_sale(p)).count();
+        assert_eq!(shown(&s), 0);
+        s.shift(HOME - 1, HOME);
+        let mut seen = vec![];
+        while s.opened() <= LESSONS.len() {
+            seen.push(shown(&s));
+            s.money = 1e9;
+            let p = LESSONS.into_iter().find(|&p| s.for_sale(p)).unwrap();
+            assert!((0..CELLS).filter(|&c| plot(c) == Some(p)).any(|c| beside(c).any(|n| s.is_open(n))));
+            // 開いただけでは何も起きず、次の1手が手に残る。
+            let found = s.found;
+            s.buy(p);
+            assert!(s.opened() > 3 || s.found == found, "土地{p}");
+        }
+        assert_eq!(seen, [1, 2, 2, 1]);
+        assert!(shown(&s) > 2);
+    }
+
+    #[test]
+    fn a_suggested_move_always_finds_something_new() {
+        let mut s = whole_town();
+        s.found = 1;
+        while let Some((from, to)) = s.suggest(None) {
+            let before = s.found_count();
+            assert!(s.shift(from, to) && s.found_count() > before);
+        }
+        assert!(s.found_count() >= 9);
     }
 
     #[test]
@@ -455,13 +495,7 @@ mod tests {
 
     #[test]
     fn opening_the_whole_town_pulls_the_view_back_and_lifts_the_income() {
-        let mut s = State::new(1);
-        while !s.wide {
-            s.money = 1e9;
-            let p = (0..PLOTS).find(|&p| s.for_sale(p)).unwrap();
-            assert!(p < TOWN_PLOTS);
-            s.buy(p);
-        }
+        let s = whole_town();
         assert!(s.events.contains(&Event::Widened));
         assert_eq!((0..PLOTS).filter(|&p| s.for_sale(p)).map(|p| (0..CELLS).find(|&c| plot(c) == Some(p)).map(biome).unwrap()).fold(vec![], |mut v: Vec<Biome>, b| { if !v.contains(&b) { v.push(b) } v }).len(), 4);
     }

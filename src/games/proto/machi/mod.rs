@@ -25,7 +25,9 @@ use crate::sound;
 use logic::State;
 use show::Show;
 
-pub const SAVE_KEY: &str = "proto_machi";
+pub const SAVE_KEY: &str = "proto_machi2";
+/// 眠っている駒があった頃の形。読まずに、消す時だけ一緒に消す。
+pub const OLD_SAVE_KEY: &str = "proto_machi";
 
 pub const ZOOM: u16 = ACTION_BASE;
 pub const SKIP: u16 = ACTION_BASE + 40;

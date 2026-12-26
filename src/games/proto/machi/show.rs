@@ -1,13 +1,13 @@
 //! ひろがる街 — 見せ方の状態と、指の動きの読み取り。
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use super::art::Cam;
 use super::data::*;
-use super::logic::{Event, State};
+use super::logic::{Event, State, Wish, GUESTS};
 use crate::dot_field::{mix, Rgb};
 use crate::games::proto::hirou::show::Banner;
-use crate::games::proto::kit::{hash, Fx, GOLD, WHITE};
+use crate::games::proto::kit::{brief, hash, Fx, GOLD};
 use crate::games::proto::Touch;
 use crate::sound;
 
@@ -17,7 +17,9 @@ pub const PITCH: f32 = 18.0;
 /// これより早くはらった指は、駒をつかまずに地図を動かす (秒)。
 const GRIP: f32 = 0.12;
 /// 画面が引くのに掛ける時間 (秒)。
-const PULL: f32 = 3.4;
+const PULL: f32 = 6.0;
+/// そのうち、引いている間 (秒)。残りは広がった地図を眺める。
+const GLIDE: f32 = 2.5;
 /// つまんだ駒を、指に隠れないよう持ち上げて描く高さと、降りる所をずらす幅 (マス)。
 /// ずらす幅は半マスより小さくして、真横へ運べば必ず同じ段に降りるようにする。
 pub const LIFT: f32 = 0.55;
@@ -80,6 +82,18 @@ pub struct Walker {
     pub id: u32,
 }
 
+/// 値札 (左, 上, 右, 下) と、買える土地。
+pub type Sign = ((f32, f32, f32, f32), usize);
+
+/// 手が止まった人にだけ見せる手本。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Hint {
+    /// 駒を運ぶ。
+    Carry { from: usize, to: usize },
+    /// 値札を押す。
+    Buy { plot: usize },
+}
+
 pub struct Show {
     pub time: f32,
     pub fx: Fx,
@@ -97,15 +111,23 @@ pub struct Show {
     pub lean: Vec<(usize, usize, f32)>,
     pub hop: Vec<f32>,
     pub flash: Vec<f32>,
+    /// 響き合った2つの間に浮かぶ印 (2つの駒, 残り時間)。
+    pub hearts: Vec<(usize, usize, f32)>,
     /// 見つけた時に広がる光の輪 (中心, 経過, 色)。
     pub waves: Vec<((f32, f32), f32, Rgb)>,
-    /// 初めて起きた性質の、下の帯での光。
-    pub lit: [f32; TRAITS],
     pub walkers: Vec<Walker>,
-    /// 触れて確かめている駒。
-    pub gaze: Option<(usize, f32)>,
+    /// 押して選んだ駒。次に押したマスへ動く。
+    pub pick: Option<usize>,
+    /// 描いた値札の場所。札そのものを押して買える。
+    pub signs: RefCell<Vec<Sign>>,
+    /// 手が止まった時に見せる手本と、見せ始めてからの時間。
+    pub hint: Option<(Hint, f32)>,
     /// 値札の首振り (払えない時)。
     pub refuse: f32,
+    /// 置けない所へ運ばれた駒が、首を振って戻る (マス, 残り時間)。
+    pub shrug: Option<(usize, f32)>,
+    /// 客に呼ばれた性質と、残り時間。
+    pub called: Option<(Trait, f32)>,
     /// 画面がゆっくり引いている残り時間。
     pub pull: f32,
     pub idle: f32,
@@ -159,11 +181,15 @@ impl Show {
             lean: vec![],
             hop: vec![0.0; CELLS],
             flash: vec![0.0; CELLS],
+            hearts: vec![],
             waves: vec![],
-            lit: [0.0; TRAITS],
             walkers: vec![],
-            gaze: None,
+            pick: None,
+            signs: RefCell::default(),
+            hint: None,
             refuse: 0.0,
+            shrug: None,
+            called: None,
             pull: 0.0,
             idle: 0.0,
             money: s.money,
@@ -194,23 +220,32 @@ impl Show {
         self.haul_age += DT;
         self.pull = (self.pull - DT).max(0.0);
         self.refuse = (self.refuse - DT * 2.5).max(0.0);
-        self.idle += DT;
+        self.shrug = self.shrug.map(|(c, t)| (c, t - DT)).filter(|s| s.1 > 0.0);
+        self.called = self.called.map(|(k, t)| (k, t - DT)).filter(|c| c.1 > 0.0);
+        self.idle = if self.hold.is_some_and(|h| h.moved) { 0.0 } else { self.idle + DT };
         self.beat += 1;
         if self.beat.is_multiple_of(12) {
             (self.money, self.rate) = (s.money, s.rate);
         }
         self.fx.step(DT);
-        self.hop.iter_mut().chain(&mut self.flash).chain(&mut self.lit).for_each(|v| *v = (*v - DT * 1.6).max(0.0));
+        self.hop.iter_mut().chain(&mut self.flash).for_each(|v| *v = (*v - DT * 1.6).max(0.0));
         self.lean.iter_mut().for_each(|l| l.2 -= DT);
         self.lean.retain(|l| l.2 > 0.0);
+        self.hearts.iter_mut().for_each(|h| h.2 -= DT);
+        self.hearts.retain(|h| h.2 > 0.0);
         self.waves.iter_mut().for_each(|w| w.1 += DT);
         self.waves.retain(|w| w.1 < 1.4);
-        self.gaze = self.gaze.map(|(c, t)| (c, t - DT)).filter(|g| g.1 > 0.0);
         if let Some(b) = self.banners.first_mut() {
             b.left -= DT;
         }
         self.banners.retain(|b| b.left > 0.0);
         self.touch(s, touch);
+        if self.beat.is_multiple_of(10) {
+            self.guide(s);
+        }
+        if let Some(h) = &mut self.hint {
+            h.1 += DT;
+        }
         self.follow(s);
         self.stroll(s);
         if self.beat.is_multiple_of(50) {
@@ -238,16 +273,14 @@ impl Show {
             // 指が離れたのを見落としたまま次が触れたら、前の駒は元の場所へ戻す。
             (self.hold, self.press) = (None, None);
         }
-        if t.pressed && at.1 < v.map {
-            self.idle = 0.0;
+        if t.pressed && at.1 >= v.map {
+            self.call(s, at.0 / v.w);
+        } else if t.pressed {
             self.press = Some(Press { at, cam: self.aim, age: 0.0, dragged: false });
-            if let Some(cell) = cell_at(world).filter(|&c| !self.far && s.is_open(c) && s.asleep[c]) {
-                s.wake(cell);
-                self.hop[cell] = 1.0;
-            }
-            if let Some(from) = cell_at(world).filter(|&c| !self.far && s.is_open(c) && s.movable(c)) {
+            let sign = self.sign_at(at).is_some();
+            if let Some(from) = cell_at(world).filter(|&c| !sign && !self.far && s.is_open(c) && s.movable(c)) {
                 self.hold = Some(Hold { from, grab: world, at: world, moved: false, out: false });
-                self.gaze = Some((from, 1.6));
+                self.hop[from] = self.hop[from].max(0.5);
                 self.sound(sound::CLICK, 0.05);
             }
         }
@@ -281,66 +314,164 @@ impl Show {
         if !t.down && self.press.is_some() {
             let tapped = self.press.take().is_some_and(|p| !p.dragged);
             if let Some(h) = self.hold.take() {
-                if let Some(to) = h.target().filter(|&to| to != h.from) {
-                    self.drop_piece(s, h.from, to);
+                if tapped {
+                    // 運ばずに離したら選ぶ。同じ駒をもう一度押せばやめる。
+                    self.pick = (self.pick != Some(h.from)).then_some(h.from);
+                } else if h.target() != Some(h.from) {
+                    match h.target() {
+                        Some(to) => self.drop_piece(s, h.from, to),
+                        None => self.shrug(h.from),
+                    }
                 }
             } else if tapped {
-                self.tap(s, world);
+                self.tap(s, at, world);
             }
         }
     }
 
     fn drop_piece(&mut self, s: &mut State, from: usize, to: usize) {
+        let before = s.rate;
+        self.pick = None;
         if s.shift(from, to) {
+            self.idle = 0.0;
             (self.hop[to], self.hop[from]) = (1.0, 0.6);
             self.fx.burst(grain((center(to).0, center(to).1 + 0.4)), [0.70, 0.62, 0.50], 6, 14.0);
-            self.gaze = None;
+            // この1手で増えた (減った) 稼ぎを、置いた所に見せる。
+            let gain = s.rate - before;
+            // 何も変わらなくても、0 と返す。黙っていると、動かせたのかが分からない。
+            let (sign, tone) = match gain {
+                g if g.abs() < before * 0.001 => ('+', [0.60, 0.62, 0.68]),
+                g if g > 0.0 => ('+', [0.45, 1.0, 0.58]),
+                _ => ('-', [1.0, 0.42, 0.38]),
+            };
+            if s.found > 0 {
+                let big = (self.cam.unit() * 1.4).round().max(2.0) as i32;
+                self.fx.say(grain((center(to).0, center(to).1 - 0.6)), format!("{sign}{}", brief(gain.abs())), tone, big);
+            }
             if s.events.is_empty() {
                 self.sound(sound::CLICK, 0.05);
             }
         } else {
-            self.sound(sound::ERROR, 0.1);
+            self.shrug(from);
         }
     }
 
-    fn tap(&mut self, s: &mut State, world: (f32, f32)) {
-        let Some(cell) = cell_at(world) else { return };
-        if let Some(p) = plot(cell).filter(|&p| s.for_sale(p)) {
+    fn shrug(&mut self, cell: usize) {
+        (self.shrug, self.pick) = (Some((cell, 0.5)), None);
+        self.sound(sound::ERROR, 0.1);
+    }
+
+    /// 値札は指より小さいので、周りも少し受ける。
+    fn sign_at(&self, (x, y): (f32, f32)) -> Option<usize> {
+        const PAD: f32 = 3.0;
+        self.signs.borrow().iter().find(|((l, t, r, b), _)| x > l - PAD && x < r + PAD && y > t - PAD && y < b + PAD).map(|s| s.1)
+    }
+
+    fn tap(&mut self, s: &mut State, at: (f32, f32), world: (f32, f32)) {
+        let cell = cell_at(world);
+        let land = self.sign_at(at).or(cell.and_then(plot).filter(|&p| s.for_sale(p)));
+        if let Some(p) = land {
             if !s.buy(p) {
                 self.refuse = 1.0;
                 self.sound(sound::ERROR, 0.1);
-            } else if self.far {
+                return;
+            }
+            (self.idle, self.pick) = (0.0, None);
+            if self.far && s.opened() > TOWN_PLOTS {
                 // 何が手に入ったかを、すぐ近くで見せる。
                 self.far = false;
-                self.aim = world;
+                self.aim = (0..CELLS).find(|&c| plot(c) == Some(p)).map_or(world, center);
             }
         } else if self.far {
             self.far = false;
             self.aim = world;
             self.sound(sound::SELECT, 0.1);
-        } else if s.is_open(cell) && s.ground[cell].is_some() {
-            self.gaze = Some((cell, 1.6));
+        } else if let (Some(from), Some(to)) = (self.pick, cell.filter(|&c| s.is_open(c))) {
+            self.drop_piece(s, from, to);
+        } else {
+            self.pick = None;
+            // 根の生えた駒は、押しても動かないと首を振って伝える。
+            if let Some(c) = cell.filter(|&c| s.is_open(c) && s.ground[c].is_some()) {
+                self.shrug(c);
+            }
         }
+    }
+
+    /// 客を押すと、願いに合う性質の駒が跳ね、頭の上にその印を出す。
+    fn call(&mut self, s: &State, x: f32) {
+        let Some(g) = s.guests.get((x * GUESTS as f32) as usize) else { return };
+        let Wish::New { with, .. } = g.wish;
+        let matching: Vec<usize> = (0..CELLS).filter(|&c| s.ground[c].is_some_and(|k| k.traits().contains(&with))).collect();
+        for &c in &matching {
+            (self.hop[c], self.flash[c]) = (1.0, 0.8);
+        }
+        // 合う駒が画面の外にしかないなら、一番近い物へ寄る。
+        let near = |c: &usize| {
+            let (x, y) = center(*c);
+            (x - self.aim.0).powi(2) + (y - self.aim.1).powi(2)
+        };
+        if let Some(c) = matching.iter().copied().min_by(|a, b| near(a).total_cmp(&near(b))).filter(|_| !matching.iter().any(|&c| super::art::visible(&self.cam, c))) {
+            self.aim = center(c);
+        }
+        self.called = Some((with, 2.2));
+        self.sound(sound::SELECT, 0.1);
+    }
+
+    // ── 手本 ───────────────────────────────────────────
+
+    /// 手が止まってから手本を出すまでの間。慣れるほど長く待つ。
+    fn guide(&mut self, s: &State) {
+        let bought = s.opened() - 1;
+        let rich = s.money >= s.price();
+        let busy = self.pull > 0.0 || self.hold.is_some();
+        let near = |p: usize| (0..CELLS).any(|c| plot(c) == Some(p) && super::art::visible(&self.cam, c));
+        let buy = (0..PLOTS).find(|&p| s.for_sale(p) && (self.far || near(p))).filter(|_| rich).map(|plot| Hint::Buy { plot });
+        let first_step = s.found == 0;
+        // 駒を選んでいるなら、その駒の行き先を見せる。
+        let step = || self.pick.and_then(|p| s.suggest(Some(p))).or_else(|| s.suggest(None)).filter(|_| !self.far);
+        let (want, wait) = if first_step {
+            (step().map(|(from, to)| Hint::Carry { from, to }), 0.4)
+        } else if let Some((from, to)) = step().filter(|_| bought < 4 && s.found_count() as usize <= bought) {
+            // 買った駒を使ってみるまでは、次の買い物より先に並べ方を見せる。
+            (Some(Hint::Carry { from, to }), 2.0)
+        } else if buy.is_some() && (bought < 2 || bought + 1 == TOWN_PLOTS) {
+            (buy, 1.2)
+        } else {
+            let carry = step().map(|(from, to)| Hint::Carry { from, to });
+            let patience = if s.found_count() < 4 { 4.0 } else if !s.wide { 12.0 } else { 25.0 };
+            (carry.or(buy), patience)
+        };
+        let want = want.filter(|_| !busy && self.idle > wait);
+        self.hint = want.map(|h| (h, self.hint.filter(|o| o.0 == h).map_or(0.0, |o| o.1)));
     }
 
     // ── 窓 ─────────────────────────────────────────────
 
     fn follow(&mut self, s: &State) {
         let v = self.view.get();
-        // 街だけの間は、高さの足りない画面でも全部を収める。
-        let near = if s.wide { PITCH * v.scale } else { (PITCH * v.scale).min(v.map / 5.4) };
+        // 引いて見渡した後、買う物が無ければ街へ戻る。
+        if self.far && self.pull > 0.0 && self.pull < DT * 1.5 && s.money < s.price() {
+            self.far = false;
+            self.aim = (7.5, 7.5);
+        }
+        // 街だけの間は、開いた土地と売り物がちょうど収まる大きさにする。最初は大きく、広がるほど引く。
+        let (mut l, mut r, mut t, mut b) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+        for (x, y) in (0..CELLS).filter(|&c| !s.wide && (s.is_open(c) || plot(c).is_some_and(|p| s.for_sale(p)))).map(center) {
+            (l, r, t, b) = (l.min(x - 0.5), r.max(x + 0.5), t.min(y - 0.5), b.max(y + 0.5));
+        }
+        let near = if s.wide { PITCH * v.scale } else { (v.w / (r - l + 0.5)).min(v.map / (b - t + 1.6)).min(PITCH * 1.7 * v.scale) };
         let (c, to) = if self.far {
             ((v.w / (SIDE as f32 + 0.2)).min(v.map / (SIDE as f32 + 0.4)), (7.5, 7.5))
         } else {
             let span = |lo: f32, hi: f32, half: f32, at: f32| if hi - lo <= half * 2.0 { (lo + hi) / 2.0 } else { at.clamp(lo + half, hi - half) };
             let (hx, hy) = (v.w / near / 2.0, v.map / near / 2.0);
-            let (l, r, t, b) = if s.wide { (-0.2, 15.2, -0.2, 15.2) } else { (4.8, 10.2, 4.7, 10.3) };
+            let (l, r, t, b) = if s.wide { (-0.2, 15.2, -0.2, 15.2) } else { (l, r, t, b) };
             self.aim = (span(l, r, hx, self.aim.0), span(t, b, hy, self.aim.1));
             (near, self.aim)
         };
         // 街の外を初めて見る時だけ、息をついてから、ゆっくり引く。
-        let t = ((PULL - 0.5 - self.pull) / (PULL - 0.9)).clamp(0.0, 1.0);
-        let (cam, ease) = if self.pull > 0.0 { (self.start, t * t * (3.0 - 2.0 * t)) } else { (self.cam, 9.0 * DT) };
+        let t = ((PULL - 0.5 - self.pull) / GLIDE).clamp(0.0, 1.0);
+        let (cam, ease) = if self.pull > 0.0 { (self.start, t * t * (3.0 - 2.0 * t)) } else { (self.cam, if s.wide { 9.0 } else { 4.0 } * DT) };
         let k = |a: f32, b: f32| a + (b - a) * ease;
         self.cam = Cam { x: k(cam.x, to.0), y: k(cam.y, to.1), c: k(cam.c, c), w: v.w, h: v.map };
     }
@@ -348,7 +479,8 @@ impl Show {
     // ── 街の人と硬貨 ───────────────────────────────────
 
     fn stroll(&mut self, s: &State) {
-        let want = (2 + s.people as usize + s.links.len() / 4).min(46);
+        // 最初の1手までは、目を散らす物を置かない。
+        let want = if s.found == 0 { 0 } else { (1 + s.people as usize + s.links.len() / 4).min(46) };
         if self.walkers.len() < want && self.beat.is_multiple_of(8) {
             let open: Vec<usize> = (0..CELLS).filter(|&c| s.is_open(c)).collect();
             let id = self.beat * 31 + self.walkers.len() as u32;
@@ -383,7 +515,7 @@ impl Show {
         let c = busy[(hash(self.beat) * busy.len() as f32) as usize % busy.len()];
         let land: f64 = (0..CELLS).map(|c| s.earns(c)).sum();
         let (x, y) = center(c);
-        self.fx.number(grain((x, y - 0.3)), s.earns(c) / land.max(1e-9) * s.rate, GOLD, self.view.get().scale as i32);
+        self.fx.say(grain((x, y - 0.3)), format!("+{}", brief(s.earns(c) / land.max(1e-9) * s.rate)), GOLD, self.view.get().scale as i32);
     }
 
     // ── 出来事 ─────────────────────────────────────────
@@ -391,6 +523,7 @@ impl Show {
     fn react(&mut self, e: Event) {
         match e {
             Event::Found { law, at: (a, b) } => {
+                self.hearts.push((a, b, 1.8));
                 let (ca, cb) = (center(a), center(b));
                 let mid = ((ca.0 + cb.0) / 2.0, (ca.1 + cb.1) / 2.0);
                 let (p, q) = LAWS[law].pair;
@@ -401,10 +534,10 @@ impl Show {
                 self.fx.flash = 0.5;
                 self.fx.shake = 0.5;
                 (self.flash[a], self.flash[b]) = (1.0, 1.0);
-                (self.lit[p as usize], self.lit[q as usize]) = (1.0, 1.0);
                 self.banners.push(Banner { mark: LAWS[law].name.into(), text: String::new(), tone, left: 1.9 });
             }
             Event::Linked { law, at: (a, b) } => {
+                self.hearts.push((a, b, 1.4));
                 let (ca, cb) = (center(a), center(b));
                 let mid = ((ca.0 + cb.0) / 2.0, (ca.1 + cb.1) / 2.0);
                 self.fx.burst(grain(mid), LAWS[law].pair.0.tone(), 10, 34.0);
@@ -439,8 +572,10 @@ impl Show {
             Event::Granted { face, coins } => {
                 let v = self.view.get();
                 let from = self.cam.from(v.w * 0.3, v.map * 0.96);
+                let sky = grain(self.cam.from(v.w * 0.5, v.map * 0.3));
                 self.fx.burst(grain(from), GOLD, 26, 50.0);
-                self.fx.number(grain((from.0, from.1 - 0.4)), coins, WHITE, v.scale as i32 * 2);
+                self.fx.say(sky, format!("+{}", brief(coins)), GOLD, v.scale as i32 * 4);
+                self.fx.burst(sky, GOLD, 40, 70.0);
                 self.walkers.push(Walker { at: from, to: center(7 * SIDE + 7), cell: 7 * SIDE + 7, id: face });
             }
         }
@@ -483,8 +618,10 @@ mod tests {
     #[test]
     fn a_tap_buys_land_and_a_short_touch_never_moves_a_piece() {
         let mut s = State::new(1);
+        s.shift(HOME - 1, HOME);
         s.money = 1e6;
         let mut v = Show::new(&s);
+        (0..90).for_each(|_| v.step(&mut s, Touch::default()));
         let view = v.view.get();
         let mut tap = |s: &mut State, c: usize| {
             let (x, y) = v.cam.to(center(c).0, center(c).1);
@@ -492,10 +629,10 @@ mod tests {
             v.step(s, Touch { x, y, down: true, pressed: true, released: false });
             v.step(s, Touch { x, y, released: true, ..Default::default() });
         };
-        tap(&mut s, HOME - SIDE);
-        assert!(s.open[1]);
-        tap(&mut s, HOME - 1);
-        assert_eq!(s.ground[HOME - 1], Some(Kind::Lamp));
+        tap(&mut s, HOME - 2);
+        assert!(s.open[LESSONS[0]]);
+        tap(&mut s, HOME);
+        assert_eq!(s.ground[HOME], Some(Kind::Lamp));
     }
 
     #[test]
@@ -515,21 +652,44 @@ mod tests {
     }
 
     #[test]
-    fn touching_a_sleeper_wakes_it() {
+    fn a_piece_can_be_moved_by_two_taps() {
         let mut s = State::new(1);
-        s.money = 1e6;
-        let p = plot(HOME + SIDE).unwrap();
-        assert!(s.buy(p) && s.asleep[HOME + SIDE]);
         let mut v = Show::new(&s);
-        let view = v.view.get();
-        let (x, y) = v.cam.to(center(HOME + SIDE).0, center(HOME + SIDE).1);
-        v.step(&mut s, Touch { x: x / view.w, y: y / view.all, down: true, pressed: true, released: false });
-        assert!(!s.asleep[HOME + SIDE]);
+        (0..90).for_each(|_| v.step(&mut s, Touch::default()));
+        for c in [HOME - 1, HOME] {
+            let view = v.view.get();
+            let (x, y) = v.cam.to(center(c).0, center(c).1);
+            let (x, y) = (x / view.w, y / view.all);
+            v.step(&mut s, Touch { x, y, down: true, pressed: true, released: false });
+            v.step(&mut s, Touch { x, y, released: true, ..Default::default() });
+        }
+        assert_eq!((s.ground[HOME], v.pick, s.found_count()), (Some(Kind::Lamp), None, 1));
+    }
+
+    #[test]
+    fn the_hand_shows_each_first_step_and_leaves_once_it_is_done() {
+        let mut s = State::new(1);
+        let mut v = Show::new(&s);
+        let rest = |s: &mut State, v: &mut Show, secs: f32| (0..(secs * 60.0) as i32).for_each(|_| v.step(s, Touch::default()));
+        rest(&mut s, &mut v, 1.0);
+        assert!(matches!(v.hint, Some((Hint::Carry { .. }, _))));
+        drag(&mut s, &mut v, HOME - 1, HOME);
+        rest(&mut s, &mut v, 0.5);
+        assert!(v.hint.is_none());
+        s.money = s.price();
+        rest(&mut s, &mut v, 2.0);
+        let Some((Hint::Buy { plot: p }, _)) = v.hint else { panic!("{:?}", v.hint) };
+        s.buy(p);
+        v.idle = 0.0;
+        s.money = 0.0;
+        rest(&mut s, &mut v, 6.0);
+        assert!(matches!(v.hint, Some((Hint::Carry { .. }, _))));
     }
 
     #[test]
     fn in_the_wide_land_a_flick_over_a_piece_scrolls_and_a_grip_carries_it() {
         let mut s = State::new(1);
+        s.shift(HOME - 1, HOME);
         while !s.wide {
             s.money = 1e12;
             let p = (0..PLOTS).find(|&p| s.for_sale(p)).unwrap();
@@ -542,7 +702,7 @@ mod tests {
             (0..60).for_each(|_| v.step(&mut s, Touch::default()));
             let before = v.aim;
             let view = v.view.get();
-            let (x, y) = v.cam.to(center(HOME - 1).0, center(HOME - 1).1);
+            let (x, y) = v.cam.to(center(HOME).0, center(HOME).1);
             let (x, y) = (x / view.w, y / view.all);
             v.step(&mut s, Touch { x, y, down: true, pressed: true, released: false });
             (0..wait).for_each(|_| v.step(&mut s, Touch { x, y, down: true, ..Default::default() }));

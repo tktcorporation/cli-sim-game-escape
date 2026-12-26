@@ -235,7 +235,7 @@ impl Game for ProtoGame {
 /// 試作のセーブだけを消す。
 #[cfg(target_arch = "wasm32")]
 pub fn delete_saves() {
-    for key in [dig::SAVE_KEY, sand::SAVE_KEY, hanabi::SAVE_KEY, mogura::SAVE_KEY, seiju::SAVE_KEY, jihan::SAVE_KEY, seikan::SAVE_KEY, shinen::SAVE_KEY, tower::SAVE_KEY, hirou::SAVE_KEY, ikusa::SAVE_KEY, senkai::SAVE_KEY, machi::SAVE_KEY, jihan::OLD_SAVE_KEY] {
+    for key in [dig::SAVE_KEY, sand::SAVE_KEY, hanabi::SAVE_KEY, mogura::SAVE_KEY, seiju::SAVE_KEY, jihan::SAVE_KEY, seikan::SAVE_KEY, shinen::SAVE_KEY, tower::SAVE_KEY, hirou::SAVE_KEY, ikusa::SAVE_KEY, senkai::SAVE_KEY, machi::SAVE_KEY, jihan::OLD_SAVE_KEY, machi::OLD_SAVE_KEY] {
         store::remove(key);
     }
 }

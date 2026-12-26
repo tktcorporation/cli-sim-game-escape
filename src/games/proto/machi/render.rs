@@ -9,20 +9,19 @@ use ratzilla::ratatui::Frame;
 use super::art::{self, Pose, Veil};
 use super::data::*;
 use super::logic::{State, Wish, BLOOM};
-use super::show::{center, Show, View, LIFT, PITCH};
+use super::show::{Hint, Show, View, LIFT, PITCH};
 use super::{SKIP, SKIPS, ZOOM};
-use crate::dot_field::{mix, DotField, Rgb};
+use crate::dot_field::{DotField, Rgb};
 use crate::games::proto::away::spell;
 use crate::games::proto::kit::{self, brief, digits, GOLD, WHITE};
 use crate::games::proto::ui::{self, GOOD, QUIET, TEXT};
 use crate::input::ClickState;
 use crate::widgets::Clickable;
 
-/// 最初の灯りと池の、間のマス。
-const HOME: usize = 7 * SIDE + 7;
-/// 下の帯の高さ (点)。客の段と、性質の段。
-const GUEST_ROW: i32 = 15;
-const TRAIT_ROW: i32 = 17;
+/// 一度に見せる相性の景色の数。
+const SCENES: f32 = 7.0;
+/// 下の帯の高さ (点)。ふだんは客が並び、駒を持つと合う相手を見せる。
+const STRIP: i32 = 18;
 
 pub fn render(s: &State, v: &Show, f: &mut Frame, area: Rect, cs: &mut ClickState) -> Option<Rect> {
     let area = ui::centered(area, 60);
@@ -32,10 +31,10 @@ pub fn render(s: &State, v: &Show, f: &mut Frame, area: Rect, cs: &mut ClickStat
     let (w, all) = (d.width() as f32, d.height() as f32);
     // 横に広くても高さが足りない画面では、大きくしない。
     let scale = if w >= 120.0 && all >= 150.0 { 2.0 } else { 1.0 };
-    let map = (all - (GUEST_ROW + TRAIT_ROW) as f32 * scale).max(all * 0.5);
+    let map = (all - STRIP as f32 * scale).max(all * 0.5);
     v.view.set(View { w, map, all, scale });
     town(s, v, &mut d);
-    band(s, v, &mut d, map as i32, scale as i32);
+    strip(s, v, &mut d, map as i32, scale as i32);
     d.present(f, field);
     if let Some(b) = v.banners.first() {
         ui::label(f, field, 1, Line::from(ui::bold(format!(" {} ", b.mark), ui::color(b.tone.map(|c| c * kit::coarse((b.left / 0.3).min(1.0)))))));
@@ -43,22 +42,22 @@ pub fn render(s: &State, v: &Show, f: &mut Frame, area: Rect, cs: &mut ClickStat
     if let Some(h) = s.haul.filter(|_| v.haul_age < 5.0) {
         ui::label(f, field, 3, Line::from(vec![ui::span(format!("{} ", spell(h.secs)), QUIET), ui::bold(format!("+¥{}", brief(h.coins)), ui::GOLD)]));
     }
-    ui::skip_bar(f, Rect::new(area.x, area.y + area.height - 1, area.width, 1), cs, SKIP, &SKIPS.map(spell));
+    if s.opened() > LESSONS.len() {
+        ui::skip_bar(f, Rect::new(area.x, area.y + area.height - 1, area.width, 1), cs, SKIP, &SKIPS.map(spell));
+    }
     Some(field)
 }
 
 fn head(s: &State, v: &Show, f: &mut Frame, area: Rect, cs: &mut ClickState) {
-    let mut right = vec![];
-    if s.people > 0 {
-        right.push(ui::span(format!("住人{} ", s.people), QUIET));
-    }
     if s.wide {
         let text = if v.far { " 寄る " } else { " 引く " };
         let r = Rect::new(area.x + area.width - 6, area.y, 6, 1);
         Clickable::new(Paragraph::new(text).style(Style::default().fg(TEXT).bg(Color::Rgb(40, 44, 54))), ZOOM).render(f, r, cs);
     }
-    let room = area.width.saturating_sub(if s.wide { 7 } else { 0 });
-    ui::text(f, Rect::new(area.x, area.y, room, 1), Line::from(right), Alignment::Right);
+    // 稼ぎの話は、最初の相性が稼いでから。
+    if s.found == 0 {
+        return;
+    }
     let line = vec![ui::bold(format!("¥{}", brief(v.money)), ui::GOLD), ui::span(format!("  +{}/秒", brief(v.rate)), GOOD)];
     ui::text(f, ui::row(area, 1), Line::from(line), Alignment::Center);
 }
@@ -77,7 +76,8 @@ fn town(s: &State, v: &Show, d: &mut DotField) {
         .map(|cell| match plot(cell) {
             Some(p) if s.open[p] => Veil::Open,
             Some(p) if sale[p] => Veil::Sale { rich },
-            _ if !s.wide && (plot(cell).is_none_or(|p| p >= TOWN_PLOTS)) => Veil::Hidden,
+            // まだ買えない土地は、あることも見せない。
+            _ if !s.wide => Veil::Hidden,
             _ => Veil::Far,
         })
         .collect();
@@ -93,6 +93,11 @@ fn town(s: &State, v: &Show, d: &mut DotField) {
         d.glow(x, y, c * 0.9, WHITE, v.flash[cell] * 0.8);
     }
     let held = v.hold.filter(|h| h.moved);
+    // 手本が駒を運んで見せている間、元の駒は抜け殻にする。
+    let leaving = v.hint.filter(|h| held.is_none() && carrying(h.1)).and_then(|h| if let Hint::Carry { from, .. } = h.0 { Some(from) } else { None });
+    if let Some(from) = held.map(|h| h.from).or(v.pick) {
+        spots(s, v, d, &cam, from);
+    }
     if let (Some(h), Some(to)) = (held, held.and_then(|h| h.target())) {
         let ok = s.can_drop(h.from, to);
         frame(d, cam.cell(to), c, if ok { GOLD } else { [0.8, 0.3, 0.3] });
@@ -102,13 +107,11 @@ fn town(s: &State, v: &Show, d: &mut DotField) {
         match veil[cell] {
             Veil::Open => {
                 let Some(k) = s.ground[cell].filter(|_| held.is_none_or(|h| h.from != cell)) else { continue };
-                art::pips(d, x, y, c, s.pips[cell], BLOOM, v.time);
-                art::piece(d, k, x, y, c, v.time, Pose { lean: leaning(v, cell, c), hop: v.hop[cell], asleep: s.asleep[cell], lift: 0.0 });
-                if s.pips[cell] >= BLOOM && c >= 10.0 {
-                    // 客の願いと同じ、満開の花。
-                    let u = cam.unit().round().max(1.0) as i32;
-                    art::flower(d, x as i32 - 2 * u, (y + c * 0.5) as i32 - 4 * u, u);
+                if s.pips[cell] >= BLOOM {
+                    art::halo(d, x, y, c, v.time);
                 }
+                let up = if v.pick == Some(cell) { c * (0.14 + 0.04 * (v.time * 6.0).sin()) } else { 0.0 };
+                art::piece(d, k, x, y, c, v.time, Pose { lean: leaning(v, cell, c), hop: v.hop[cell], ghost: leaving == Some(cell), lift: up });
             }
             Veil::Sale { rich } => {
                 if let Some(k) = piece(cell) {
@@ -124,21 +127,25 @@ fn town(s: &State, v: &Show, d: &mut DotField) {
         }
     }
     walkers(v, d, &cam);
-    // 全部の相性を描くと絵が埋もれる。1つの駒につき景色は1つまで、珍しい物から選ぶ。
+    // 全部の相性を描くと駒が埋もれる。1つの駒につき景色は1つまでにし、街が混んできたら
+    // 代わる代わる見せる。
     let mut links: Vec<_> = s.links.iter().filter(|l| art::visible(&cam, l.a) && held.is_none_or(|h| h.from != l.a && h.from != l.b)).collect();
     links.sort_by_key(|l| (s.count_links(l.law), l.a * 7919 % 101));
     let mut busy = [false; CELLS];
-    for l in links {
-        let (a, b, salt) = (cam.cell(l.a), cam.cell(l.b), (l.a * 31 + l.b) as u32);
-        if busy[l.a] || busy[l.b] {
-            if c >= 10.0 {
-                art::knot(d, l.law, a, b, c, v.time, salt);
-            }
-            continue;
-        }
+    links.retain(|l| {
+        let free = !busy[l.a] && !busy[l.b];
         (busy[l.a], busy[l.b]) = (true, true);
-        art::scene(d, l.law, a, b, c, v.time, salt);
+        free
+    });
+    let share = (SCENES / links.len().max(1) as f32).min(1.0);
+    for l in links {
+        let salt = (l.a * 31 + l.b) as u32;
+        if (v.time * 0.12 + kit::hash(salt)).fract() < share {
+            art::scene(d, l.law, cam.cell(l.a), cam.cell(l.b), c, v.time, salt);
+        }
     }
+    hearts(s, v, d, &cam);
+    called(s, v, d, &cam);
     if v.pull <= 0.4 {
         tags(s, v, d, &cam, rich);
     }
@@ -147,22 +154,65 @@ fn town(s: &State, v: &Show, d: &mut DotField) {
             kin(s, v, d, &cam, k, h.from);
             let (x, y) = cam.to(h.spot().0, h.spot().1 - LIFT);
             art::piece(d, k, x, y, c * 1.12, v.time, Pose { lift: c * 0.12, ..Pose::default() });
-            bubble(d, k, x, y - c * 0.72, cam.unit());
-        }
-    } else if let Some((cell, _)) = v.gaze.filter(|_| !v.far) {
-        if let Some(k) = s.ground[cell] {
-            let (x, y) = cam.cell(cell);
-            bubble(d, k, x, y - c * 0.66, cam.unit());
         }
     }
     v.fx.draw(d, |(x, y)| cam.to(x / PITCH, -y / PITCH));
-    let first = s.ground[HOME - 1] == Some(Kind::Lamp) && s.ground[HOME].is_none();
-    if s.found == 0 && first && !v.far && held.is_none() && v.idle > 1.5 {
-        first_hint(v, d, &cam);
+    if let Some((h, age)) = v.hint.filter(|_| held.is_none()) {
+        guide(s, v, d, &cam, h, age);
+    }
+}
+
+/// 駒を持っている間、置けるマスの四隅を光らせる。
+fn spots(s: &State, v: &Show, d: &mut DotField, cam: &art::Cam, from: usize) {
+    let k = 0.55 + 0.25 * (v.time * 5.0).sin();
+    let (h, arm) = ((cam.c * 0.36) as i32, (cam.c * 0.14) as i32);
+    for cell in (0..CELLS).filter(|&c| s.can_drop(from, c) && s.ground[c].is_none() && art::visible(cam, c)) {
+        let (x, y) = cam.cell(cell);
+        for (sx, sy) in [(-1, -1), (1, -1), (-1, 1), (1, 1)] {
+            for i in 0..=arm {
+                d.add(x as i32 + sx * (h - i), y as i32 + sy * h, WHITE, k);
+                d.add(x as i32 + sx * h, y as i32 + sy * (h - i), WHITE, k);
+            }
+        }
+    }
+}
+
+/// 客に呼ばれた性質の印を、それを持つ駒の頭の上に出す。
+fn called(s: &State, v: &Show, d: &mut DotField, cam: &art::Cam) {
+    let Some((with, _)) = v.called.filter(|_| cam.c >= 10.0) else { return };
+    let u = cam.unit().round().max(1.0) as i32;
+    for c in (0..CELLS).filter(|&c| art::visible(cam, c) && s.ground[c].is_some_and(|k| k.traits().contains(&with))) {
+        let (x, y) = cam.cell(c);
+        let (x, y) = (x as i32 - 4 * u, (y - cam.c * 0.45) as i32 - 4 * u);
+        art::plate(d, x, y, 9 * u, 9 * u, [0.06, 0.05, 0.10], 0.85);
+        art::mark(d, with, x + u, y + u, with.tone(), u);
+    }
+}
+
+/// 響き合っている2つの間の印。起きた時に浮かび、駒を選ぶとその駒の分がまた見える。
+fn hearts(s: &State, v: &Show, d: &mut DotField, cam: &art::Cam) {
+    if cam.c < 10.0 {
+        return;
+    }
+    let u = cam.unit().round().max(1.0) as i32;
+    let mut put = |a: usize, b: usize, up: f32| {
+        let (p, q) = (cam.cell(a), cam.cell(b));
+        let (x, y) = ((p.0 + q.0) / 2.0, (p.1 + q.1) / 2.0 - up * cam.c);
+        art::plate(d, x as i32 - 4 * u, y as i32 - 4 * u, 8 * u, 8 * u, [0.06, 0.05, 0.10], 0.7);
+        art::heart(d, x as i32 - 2 * u, y as i32 - 2 * u, u);
+    };
+    for &(a, b, t) in &v.hearts {
+        put(a, b, 0.25 * (1.0 - t).max(0.0));
+    }
+    if let Some(p) = v.pick {
+        s.links.iter().filter(|l| l.a == p || l.b == p).for_each(|l| put(l.a, l.b, 0.0));
     }
 }
 
 fn leaning(v: &Show, cell: usize, c: f32) -> f32 {
+    if let Some((_, t)) = v.shrug.filter(|s| s.0 == cell) {
+        return (t * 38.0).sin() * c * 0.30 * (t * 3.0).min(1.0);
+    }
     v.lean
         .iter()
         .filter(|l| l.0 == cell || l.1 == cell)
@@ -206,17 +256,6 @@ fn kin(s: &State, v: &Show, d: &mut DotField, cam: &art::Cam, k: Kind, from: usi
     }
 }
 
-/// 駒の頭上に出る、性質の印。
-fn bubble(d: &mut DotField, k: Kind, x: f32, y: f32, u: f32) {
-    let n = u.round().max(1.0) as i32;
-    let wide = k.traits().len() as i32 * 9 * n + 2 * n;
-    let (left, top) = ((x as i32 - wide / 2).max(0).min(d.width() as i32 - wide), (y as i32 - 11 * n).max(0));
-    art::plate(d, left, top, wide, 11 * n, [0.06, 0.06, 0.10], 0.88);
-    for (i, &t) in k.traits().iter().enumerate() {
-        art::mark(d, t, left + 2 * n + i as i32 * 9 * n, top + 2 * n, t.tone(), n);
-    }
-}
-
 fn walkers(v: &Show, d: &mut DotField, cam: &art::Cam) {
     for w in &v.walkers {
         let (x, y) = cam.to(w.at.0, w.at.1);
@@ -228,83 +267,134 @@ fn walkers(v: &Show, d: &mut DotField, cam: &art::Cam) {
     }
 }
 
-/// 土地の値札。引いて見ている時は、方角ごとに1枚へまとめる。
+/// 土地の値札。お金が貯まるほど金色で満ち、買えるようになると弾む。引いて見ている
+/// 時は、方角ごとに1枚へまとめる。
 fn tags(s: &State, v: &Show, d: &mut DotField, cam: &art::Cam, rich: bool) {
     let far = v.far;
     let text = brief(s.price());
     let n = if far { v.view.get().scale as i32 } else { cam.unit().round().max(1.0) as i32 };
-    let wide = text.len() as i32 * 4 * n + 3 * n;
-    let mut lots: Vec<Vec<usize>> = vec![];
+    let wide = (text.len() as i32 * 4 + 9) * n;
+    let tall = 9 * n;
+    let full = (s.money / s.price()).clamp(0.0, 1.0) as f32;
+    let mut lots: Vec<(usize, Vec<usize>)> = vec![];
     for p in (0..PLOTS).filter(|&p| s.for_sale(p)) {
         let cells: Vec<usize> = (0..CELLS).filter(|&c| plot(c) == Some(p)).collect();
-        match lots.iter_mut().find(|l| far && biome(l[0]) == biome(cells[0])) {
-            Some(l) => l.extend(cells),
-            None => lots.push(cells),
+        match lots.iter_mut().find(|l| far && biome(l.1[0]) == biome(cells[0])) {
+            Some(l) => l.1.extend(cells),
+            None => lots.push((p, cells)),
         }
     }
-    for cells in lots {
+    let mut signs = vec![];
+    for (p, cells) in lots {
         let gift = biome(cells[0]).gift();
-        let cells: Vec<(f32, f32)> = cells.into_iter().map(center).collect();
-        let mid = cells.iter().fold((0.0, 0.0), |a, b| (a.0 + b.0 / cells.len() as f32, a.1 + b.1 / cells.len() as f32));
-        // 重心がよその土地に落ちる形でも、自分の土地の上に札を立てる。
-        let near = cells.iter().copied().min_by(|a, b| (a.0 - mid.0).hypot(a.1 - mid.1).total_cmp(&(b.0 - mid.0).hypot(b.1 - mid.1))).unwrap_or(mid);
-        let (x, y) = cam.to(near.0, near.1);
-        if x < 0.0 || y < 0.0 || x > cam.w || y > cam.h {
+        // 端に少しでも覗いている土地の札は、画面の内側へ寄せて見せる。
+        let seen = |&(x, y): &(f32, f32)| x > -cam.c * 0.5 && y > -cam.c * 0.5 && x < cam.w + cam.c * 0.5 && y < cam.h + cam.c * 0.5;
+        let spots: Vec<(f32, f32)> = cells.into_iter().map(|c| cam.cell(c)).filter(seen).collect();
+        if spots.is_empty() {
             continue;
         }
+        let mid = spots.iter().fold((0.0, 0.0), |a, b| (a.0 + b.0 / spots.len() as f32, a.1 + b.1 / spots.len() as f32));
+        // 重心がよその土地に落ちる形でも、自分の土地の上に札を立てる。
+        let far_from = |a: &(f32, f32)| (a.0 - mid.0).hypot(a.1 - mid.1);
+        let (x, y) = spots.iter().copied().min_by(|a, b| far_from(a).total_cmp(&far_from(b))).unwrap_or(mid);
         let shy = if v.refuse > 0.0 { (v.refuse * 30.0).sin() * 2.0 * n as f32 } else { 0.0 };
-        let x = x.clamp(wide as f32 / 2.0, cam.w - wide as f32 / 2.0) + shy;
+        let x = x.clamp(wide as f32 / 2.0 + 1.0, (cam.w - wide as f32 / 2.0 - 1.0).max(wide as f32 / 2.0 + 1.0)) + shy;
         // 中の影を隠さないよう、足元に置く。
-        let y = y + if far { 0.0 } else { cam.c * 0.32 } + if rich { (v.time * 5.0).sin() * 1.4 * n as f32 } else { 0.0 };
-        art::plate(d, x as i32 - wide / 2, y as i32 - 4 * n, wide, 9 * n, if rich { [0.36, 0.24, 0.04] } else { [0.05, 0.05, 0.08] }, 0.86);
-        digits(d, x, y - 2.0 * n as f32, &text, if rich { GOLD } else { [0.62, 0.64, 0.70] }, n);
+        let bounce = if rich { -(v.time * 5.0).sin().abs() * 2.4 * n as f32 } else { 0.0 };
+        let y = (y + if far { 0.0 } else { cam.c * 0.30 }).clamp(tall as f32, (cam.h - tall as f32).max(tall as f32)) + bounce;
+        let (left, top) = (x as i32 - wide / 2, y as i32 - 4 * n);
+        if rich {
+            // 押せる物だと分かるよう、縁と厚みのあるボタンにする。
+            art::plate(d, left - n, top - n, wide + 2 * n, tall + 3 * n, [0.42, 0.24, 0.02], 1.0);
+            art::plate(d, left, top, wide, tall, [0.86, 0.50, 0.06], 1.0);
+            digits(d, x + 3.0 * n as f32, y - 2.0 * n as f32, &text, WHITE, n);
+            art::coin(d, left + 2 * n, y as i32 - 2 * n, n);
+        } else {
+            art::plate(d, left, top, wide, tall, [0.05, 0.05, 0.08], 0.86);
+            art::plate(d, left, top, (wide as f32 * full) as i32, tall, [0.46, 0.31, 0.06], 0.9);
+            digits(d, x + 3.0 * n as f32, y - 2.0 * n as f32, &text, [0.80, 0.80, 0.84], n);
+            art::coin(d, left + 2 * n, y as i32 - 2 * n, n);
+        }
+        signs.push(((left as f32, top as f32, (left + wide) as f32, (top + tall) as f32), p));
         // 遠くからは影が小さい。その方角でしか手に入らない性質を、街を隠さない側に掲げる。
         if let Some(t) = gift.filter(|_| far) {
-            let top = y as i32 + if t == Trait::Star { 5 * n } else { -14 * n };
+            let top = y as i32 + if t == Trait::Star { 7 * n } else { -15 * n };
             art::plate(d, x as i32 - 5 * n, top, 10 * n, 10 * n, [0.05, 0.05, 0.08], 0.86);
             art::mark(d, t, x as i32 - 3 * n, top + n, t.tone(), n);
         }
     }
+    *v.signs.borrow_mut() = signs;
 }
 
-/// 最初の1手だけ、手が動いて見せる。
-fn first_hint(v: &Show, d: &mut DotField, cam: &art::Cam) {
-    let t = ((v.idle - 1.5) * 0.55).fract();
-    let k = ((t - 0.2) / 0.5).clamp(0.0, 1.0);
-    let k = k * k * (3.0 - 2.0 * k);
-    let (a, b) = (cam.cell(HOME - 1), cam.cell(HOME));
-    let (x, y) = (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k);
-    if t < 0.92 {
-        art::hand(d, x, y + cam.c * 0.1, cam.unit());
+/// 手本の駒運びを、1秒に何回くり返すか。
+const CARRY: f32 = 0.45;
+
+fn carrying(age: f32) -> bool {
+    (0.12..0.90).contains(&(age * CARRY).fract())
+}
+
+/// 手本。運ぶ時は、手が駒の写しを持って行って置く所まで見せる。
+fn guide(s: &State, v: &Show, d: &mut DotField, cam: &art::Cam, h: Hint, age: f32) {
+    let u = (cam.unit() * 0.9).max(1.0);
+    match h {
+        Hint::Carry { from, to } => {
+            let Some(k) = s.ground[from] else { return };
+            let t = (age * CARRY).fract();
+            let go = ((t - 0.18) / 0.42).clamp(0.0, 1.0);
+            let go = go * go * (3.0 - 2.0 * go);
+            let (a, b) = (cam.cell(from), cam.cell(to));
+            let (x, y) = (a.0 + (b.0 - a.0) * go, a.1 + (b.1 - a.1) * go);
+            frame(d, b, cam.c * 0.9, GOLD);
+            let up = if (0.12..0.70).contains(&t) { cam.c * 0.14 } else { 0.0 };
+            if carrying(age) {
+                art::piece(d, k, x, y, cam.c, age, Pose { lift: up, ..Pose::default() });
+            }
+            if t < 0.90 {
+                art::hand(d, x, y + cam.c * 0.10 - up, u);
+            }
+        }
+        Hint::Buy { plot: p } => {
+            // 札の上で、指が軽く2度押す。
+            let t = (age * 0.9).fract();
+            let press = (t * std::f32::consts::TAU).sin().max(0.0);
+            if let Some((l, _, r, b)) = v.signs.borrow().iter().find(|g| g.1 == p).map(|g| g.0) {
+                art::hand(d, (l + r) / 2.0 + 2.0 * u, b - 2.0 * u + (1.0 - press) * 5.0 * u, u);
+            }
+        }
     }
 }
 
 // ── 下の帯 ─────────────────────────────────────────────
 
-fn band(s: &State, v: &Show, d: &mut DotField, top: i32, n: i32) {
-    let (w, h) = (d.width() as i32, d.height() as i32);
-    for y in top..h {
-        d.row_mut(y as usize).fill([0.045, 0.05, 0.075]);
+fn strip(s: &State, v: &Show, d: &mut DotField, top: i32, n: i32) {
+    let held = v.hold.map(|h| h.from).or(v.pick).and_then(|c| s.ground[c]).filter(|_| s.found_count() >= 3);
+    match held {
+        Some(k) => partners(s, k, d, top, n),
+        None => guests(s, v, d, top, n),
     }
-    guests(s, v, d, top, n);
-    let y = top + GUEST_ROW * n;
-    // 出会った性質だけを並べる。海や山へ伸ばすと、列が増える。
-    let seen: Vec<Trait> = Trait::ALL.into_iter().filter(|&t| (0..CELLS).any(|c| s.is_open(c) && s.ground[c].is_some_and(|k| k.traits().contains(&t)))).collect();
-    let step = (w / seen.len().max(1) as i32).min(17 * n);
-    let left = (w - step * seen.len() as i32) / 2;
-    let held = v.hold.and_then(|h| s.ground[h.from]).or(v.gaze.and_then(|g| s.ground[g.0])).map_or(&[][..], |k| k.traits());
-    for (i, &t) in seen.iter().enumerate() {
-        let x = left + i as i32 * step + (step - 7 * n) / 2;
-        let on = held.contains(&t);
-        if on || v.lit[t as usize] > 0.0 {
-            art::plate(d, x - n, y, 9 * n, 16 * n, mix([0.12, 0.13, 0.19], t.tone(), v.lit[t as usize] * 0.6), 1.0);
-        }
-        art::mark(d, t, x, y + n, t.tone().map(|c| c * if held.is_empty() || on { 1.0 } else { 0.45 }), n);
-        // 響き合う相手。見つけた分だけ、相手の色で灯る。
-        let mates: Vec<(Trait, bool)> = seen.iter().filter_map(|&o| law_of(t, o).map(|l| (o, s.knows(l)))).collect();
-        for (k, (o, known)) in mates.into_iter().enumerate() {
-            let (px, py) = (x + (k as i32 % 3) * 3 * n - n / 2, y + 10 * n + (k as i32 / 3) * 3 * n);
-            (0..4 * n * n).for_each(|i| d.set(px + i % (2 * n), py + i / (2 * n), if known { o.tone() } else { [0.20, 0.21, 0.27] }));
+}
+
+/// 持っている駒の性質と、合う相手。まだ見つけていない相手は「？」で、あることだけ見せる。
+fn partners(s: &State, k: Kind, d: &mut DotField, top: i32, n: i32) {
+    let seen = |t: Trait| (0..CELLS).any(|c| s.is_open(c) && s.ground[c].is_some_and(|o| o.traits().contains(&t)));
+    let rows: Vec<(Trait, Vec<(Trait, bool)>)> = k.traits().iter().map(|&t| (t, Trait::ALL.into_iter().filter(|&o| seen(o)).filter_map(|o| law_of(t, o).map(|l| (o, s.knows(l)))).collect())).collect();
+    let most = rows.iter().map(|r| r.1.len()).max().unwrap_or(0) as i32;
+    let wide = (18 + most * 9) * n;
+    let left = (d.width() as i32 - wide) / 2;
+    let tall = rows.len() as i32 * 9 * n;
+    let y = top + (STRIP * n - tall) / 2;
+    art::plate(d, left - 2 * n, y - n, wide + 3 * n, tall + n, [0.10, 0.11, 0.17], 1.0);
+    for (i, (t, mates)) in rows.into_iter().enumerate() {
+        let y = y + i as i32 * 9 * n;
+        art::mark(d, t, left, y, t.tone(), n);
+        art::heart(d, left + 9 * n, y + n, n);
+        for (j, (o, known)) in mates.into_iter().enumerate() {
+            let x = left + (17 + j as i32 * 9) * n;
+            if known {
+                art::mark(d, o, x, y, o.tone(), n);
+            } else {
+                art::riddle(d, x, y, n);
+            }
         }
     }
 }
@@ -316,30 +406,13 @@ fn guests(s: &State, v: &Show, d: &mut DotField, top: i32, n: i32) {
         let x = i as i32 * slot + n;
         let hop = (v.time * 3.0 + i as f32 * 1.4).sin().max(0.0);
         art::person(d, (x + 3 * n) as f32, (top + 13 * n) as f32, g.face, hop, false, n as f32);
-        let bx = x + 7 * n;
-        art::plate(d, bx, top + n, slot - 9 * n, 11 * n, [0.13, 0.14, 0.20], 1.0);
-        let (mx, my) = (bx + 2 * n, top + 3 * n);
-        match g.wish {
-            Wish::New { with, .. } => {
-                art::mark(d, with, mx, my, with.tone(), n);
-                art::riddle(d, mx + 9 * n, my, n);
-            }
-            Wish::Many { law, n: want } => {
-                let (a, b) = LAWS[law].pair;
-                art::mark(d, a, mx, my, a.tone(), n);
-                art::mark(d, b, mx + 8 * n, my, b.tone(), n);
-                left(d, mx + 17 * n, my + n, want.saturating_sub(s.count_links(law)), n);
-            }
-            Wish::Bloom { n: want } => {
-                art::flower(d, mx + n, my + n, n);
-                left(d, mx + 9 * n, my + n, want.saturating_sub(s.blooms()), n);
-            }
-        }
+        let bx = x + 6 * n;
+        art::plate(d, bx, top + n, slot - 7 * n, 11 * n, [0.13, 0.14, 0.20], 1.0);
+        let (mx, my) = (bx + n, top + 3 * n);
+        let Wish::New { with, .. } = g.wish;
+        art::mark(d, with, mx, my, with.tone(), n);
+        art::heart(d, mx + 9 * n, my + n, n);
+        art::riddle(d, mx + 16 * n, my, n);
     }
 }
 
-/// あといくつ要るか。
-fn left(d: &mut DotField, x: i32, y: i32, n: u32, scale: i32) {
-    let text = format!("+{n}");
-    digits(d, (x + 4 * scale) as f32, y as f32, &text, WHITE, scale);
-}

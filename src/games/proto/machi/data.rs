@@ -281,6 +281,9 @@ const PIECES_MAP: [&str; SIDE] = [
     ".....a.qxR.....",
 ];
 
+/// 出だしに売り出す土地の順。
+pub const LESSONS: [usize; 4] = [5, 6, 9, 1];
+
 pub const PLOTS: usize = 35;
 /// 街の土地の数。ここまで開くと画面が引く。
 pub const TOWN_PLOTS: usize = 11;

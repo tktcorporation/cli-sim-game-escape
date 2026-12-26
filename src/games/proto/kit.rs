@@ -194,6 +194,7 @@ fn glyph(c: char) -> [u8; 5] {
         '8' => [0b111, 0b101, 0b111, 0b101, 0b111],
         '9' => [0b111, 0b101, 0b111, 0b001, 0b111],
         '.' => [0b000, 0b000, 0b000, 0b000, 0b010],
+        '-' => [0b000, 0b000, 0b111, 0b000, 0b000],
         '+' => [0b000, 0b010, 0b111, 0b010, 0b000],
         'K' => [0b101, 0b110, 0b100, 0b110, 0b101],
         'M' => [0b101, 0b111, 0b111, 0b101, 0b101],
@@ -306,11 +307,16 @@ impl Fx {
     }
 
     pub fn number(&mut self, at: (f32, f32), n: f64, tone: Rgb, scale: i32) {
+        self.say(at, brief(n), tone, scale);
+    }
+
+    /// 数字に印を付けて飛ばす。
+    pub fn say(&mut self, at: (f32, f32), text: String, tone: Rgb, scale: i32) {
         if self.numbers.len() >= Self::MOST.1 {
             self.numbers.remove(0);
         }
         let at = (at.0 + (self.roll() - 0.5) * 8.0, at.1 + self.roll() * 14.0);
-        self.numbers.push(Number { at, text: brief(n), tone, age: 0.0, scale });
+        self.numbers.push(Number { at, text, tone, age: 0.0, scale });
     }
 
     pub fn step(&mut self, dt: f32) {
