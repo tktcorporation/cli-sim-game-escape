@@ -65,6 +65,118 @@
   </head>
   <body></body>
   <script>
+    // 点描の面 (src/dot_field.rs)。1点ごとに色を持つ絵を、端末グリッドの
+    // **背面**に敷く。
+    //
+    // 前面の `<pre>` は文字とクリック判定を持ったまま変わらない。面は z-index
+    // で後ろに置き、pointer-events も切ってあるので、elementFromPoint は必ず
+    // `<pre>` を返す。前面には決して出さないこと。
+    //
+    // 3枚を重ねる。毎フレーム書き換えるのは点の数しか画素の無い dots と haze
+    // だけで、画面の大きさへの拡大と合成はブラウザ (GPU) に任せる。画面大の
+    // canvas へ毎フレーム描くと、広い画面ほど重くなる。
+    //   dots: 1点 = 1画素。画素を保ったまま拡大する
+    //   gaps: 背景色の板に丸い穴を並べた型。dots の四角い画素を丸い点に見せる
+    //   haze: 縮めた dots をぼかして拡大したもの。点のまわりに滲む光になる
+    (function() {
+      var RADIUS = 0.44;       // 点の半径 (点の間隔を1とする)
+      var HAZE_STEP = 3;       // haze の縮小率。大きいほど遠くまで滲む
+      var HAZE_OPACITY = 0.5;
+      var MAX_PITCH = 8;       // gaps の1点あたりの画素数の上限
+      var BACKDROP = '#0a0b0c';
+      var ROOT_STYLE = 'position:fixed;z-index:-1;pointer-events:none;background:' + BACKDROP + ';';
+      var root, dots, dotsCtx, gaps, haze, hazeCtx, size = '', placed = '';
+      // 画面の大きさが変わると、グリッドの作り直しと文字の大きさの補正が数フレームに
+      // 分かれて起きる。落ち着くまでは毎回測り直す。
+      var SETTLE_MS = 1500, settledAt = 0;
+
+      function layer(style) {
+        var c = document.createElement('canvas');
+        c.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;' + style;
+        root.appendChild(c);
+        return c;
+      }
+
+      function create() {
+        root = document.createElement('div');
+        root.setAttribute('aria-hidden', 'true');
+        root.style.cssText = ROOT_STYLE;
+        dots = layer('image-rendering:pixelated;');
+        gaps = layer('');
+        haze = layer('opacity:' + HAZE_OPACITY + ';');
+        dotsCtx = dots.getContext('2d');
+        hazeCtx = haze.getContext('2d');
+        // ratzilla はリサイズのたびに body の中身を消すので、その外に置く。
+        document.documentElement.appendChild(root);
+      }
+
+      // セル座標の矩形を画面の px へ直す。1行は1つの <pre>、1セルは1つの <span>。
+      function measure(x, y, w, h) {
+        var pres = document.querySelectorAll('pre');
+        var top = pres[y], bottom = pres[y + h - 1];
+        if (!top || !bottom || bottom.children.length < x + w) return null;
+        var a = top.children[x].getBoundingClientRect();
+        var b = bottom.children[x + w - 1].getBoundingClientRect();
+        var t = top.getBoundingClientRect().top;
+        return { left: a.left, top: t, width: b.right - a.left,
+                 height: bottom.getBoundingClientRect().bottom - t };
+      }
+
+      function drawGaps(place, dw, dh) {
+        var dpr = window.devicePixelRatio || 1;
+        var px = Math.max(2, Math.min(MAX_PITCH, Math.round(place.width * dpr / dw)));
+        var py = Math.max(2, Math.min(MAX_PITCH, Math.round(place.height * dpr / dh)));
+        var tile = document.createElement('canvas');
+        tile.width = px; tile.height = py;
+        var t = tile.getContext('2d');
+        t.fillStyle = BACKDROP;
+        t.fillRect(0, 0, px, py);
+        t.globalCompositeOperation = 'destination-out';
+        t.beginPath();
+        t.ellipse(px / 2, py / 2, px * RADIUS, py * RADIUS, 0, 0, Math.PI * 2);
+        t.fill();
+        gaps.width = dw * px;
+        gaps.height = dh * py;
+        var g = gaps.getContext('2d');
+        g.fillStyle = g.createPattern(tile, 'repeat');
+        g.fillRect(0, 0, gaps.width, gaps.height);
+      }
+
+      window.addEventListener('resize', function() { settledAt = performance.now() + SETTLE_MS; });
+
+      window.__paintDotField = function(x, y, w, h, dw, dh, bytes) {
+        if (!dw || !dh) return;
+        if (!root) create();
+        var key = [x, y, w, h, dw, dh].join();
+        if (key !== size || performance.now() < settledAt) {
+          var place = measure(x, y, w, h);
+          if (!place) return;
+          var css = 'left:' + place.left + 'px;top:' + place.top + 'px;width:'
+            + place.width + 'px;height:' + place.height + 'px;';
+          if (css !== placed || key !== size) {
+            root.style.cssText = ROOT_STYLE + css;
+            dots.width = dw; dots.height = dh;
+            haze.width = Math.ceil(dw / HAZE_STEP);
+            haze.height = Math.ceil(dh / HAZE_STEP);
+            drawGaps(place, dw, dh);
+            placed = css;
+            size = key;
+          }
+        }
+        dotsCtx.putImageData(new ImageData(bytes, dw, dh), 0, 0);
+        hazeCtx.globalCompositeOperation = 'copy';
+        hazeCtx.drawImage(dots, 0, 0, haze.width, haze.height);
+        root.style.visibility = 'visible';
+      };
+
+      window.__hideDotField = function() {
+        if (root) root.style.visibility = 'hidden';
+        // 隠れている間に画面の大きさが変わっているかもしれないので、次に出す時は測り直す。
+        size = '';
+      };
+    })();
+  </script>
+  <script>
     // viewport を grid にぴったり合わせるロジック (mount-and-correct):
     //
     //   1. ratzilla が起動する前に、視覚 viewport から推定した cols/rows で
@@ -412,8 +524,13 @@
         src.stop(t0 + duration + 0.02);
       }
 
+      // `ember` が続けて鳴った回数と時刻。音程を階段状に上げるのに使う。
+      var EMBER_SCALE = [659, 784, 880, 988, 1175, 1319, 1568, 1760, 1976, 2349];
+      var emberStep = 0;
+      var emberLastAt = -1;
+
       // 音色テーブル。Rust 側からは name でしか指定しないので、ここが
-      // 唯一の音色定義点。汎用 + 購入系 + abyss でカテゴリ分け
+      // 唯一の音色定義点。汎用 + 購入系 + 戦闘 + abyss でカテゴリ分け
       // (metropolis は汎用カテゴリの click/purchase/error を流用)。
       var SOUNDS = {
         // ── 汎用 ──
@@ -441,6 +558,57 @@
           tone(c, 'triangle', 523, 0.08, 0.10, 0.00);
           tone(c, 'triangle', 659, 0.08, 0.10, 0.08);
           tone(c, 'triangle', 784, 0.14, 0.10, 0.16);
+        },
+
+        // ── 汎用フィードバック (特定ゲームに紐付かない) ──
+        // ダメージを受けた/与えた。低音 + 短ノイズで、キャラを問わず使える。
+        damage:   function(c) {
+          tone(c, 'square', 180, 0.08, 0.09);
+          noiseBurst(c, 0.05, 0.045, 500);
+        },
+        // 勝利。4 音上昇アルペジオ。
+        victory:  function(c) {
+          tone(c, 'triangle', 587, 0.08, 0.10, 0.00);
+          tone(c, 'triangle', 740, 0.08, 0.10, 0.08);
+          tone(c, 'triangle', 880, 0.10, 0.10, 0.16);
+          tone(c, 'triangle', 1175, 0.20, 0.12, 0.24);
+        },
+        // 敗北。下降 2 音。
+        defeat:   function(c) {
+          tone(c, 'sawtooth', 330, 0.14, 0.09, 0.00);
+          tone(c, 'sawtooth', 220, 0.20, 0.09, 0.12);
+        },
+
+        // ── 群れを薙ぐゲーム向け ──
+        // 雑魚を砕く音。毎秒何度も鳴るので、短く・小さく・少しずつ音程を散らす。
+        kill: function(c) {
+          var f = 300 + Math.random() * 120;
+          sweep(c, 'triangle', f, f * 0.45, 0.07, 0.05);
+          noiseBurst(c, 0.04, 0.03, 1800);
+        },
+        // 落とし物を拾う音。続けて拾うほど五音音階を上がっていき、間が
+        // 空くと最初の高さへ戻る。
+        ember: function(c) {
+          var now = c.currentTime;
+          emberStep = now - emberLastAt < 0.9 ? Math.min(emberStep + 1, EMBER_SCALE.length - 1) : 0;
+          emberLastAt = now;
+          tone(c, 'sine', EMBER_SCALE[emberStep], 0.09, 0.06);
+        },
+
+        // 土を削る。掘っている間は1秒に8回ほど鳴るので、ごく小さく。
+        drill: function(c) { noiseBurst(c, 0.07, 0.025, 420 + Math.random() * 160); },
+        // 灯りが棚から棚へ跳ぶ。1秒に5〜9回鳴る。
+        tick: function(c) { tone(c, 'triangle', 1180, 0.03, 0.03); },
+        // 砂の塊が落ちて崩れる。
+        sand: function(c) {
+          noiseBurst(c, 0.16, 0.06, 900);
+          sweep(c, 'sine', 150, 70, 0.10, 0.10);
+        },
+        // 花火が開く。低い破裂のあとに、細かいパチパチを散らす。
+        bloom: function(c) {
+          sweep(c, 'sine', 120 + Math.random() * 50, 45, 0.28, 0.16);
+          noiseBurst(c, 0.22, 0.07, 700);
+          noiseBurst(c, 0.45, 0.02, 4200);
         },
 
         // ── abyss ──
@@ -487,6 +655,10 @@
         purchase: 18,
         enhance:  [10, 30, 10],
         level_up: [12, 30, 12, 30, 20],
+        // ── 汎用フィードバック ──
+        damage:   30,
+        victory:  [15, 25, 15, 25, 30],
+        defeat:   [40, 60, 40],
         // ── abyss ──
         gacha:       [30, 20, 50],
         hit_hero:    40,
@@ -541,7 +713,8 @@
     // (大文字 J/K)、それ以外 (= マップ領域) なら viewport scroll (j/k) と
     // 動的に振り分ける。Rust 側が `window.metropolisPanelRect` (cell 座標)
     // を毎フレーム書き出し、JS 側はそれと比較する。他ゲーム (abyss など)
-    // は rect を書き出さないので常に j/k フォールバック。
+    // は rect を書き出さないので常に j/k フォールバック。常夜灯は戦場を
+    // `window.everlightSteerRect` として書き出し、なぞる操作に使う。
     //
     // 重要:
     // - mousedown 発火を touchstart→touchend に遅延させたのは、swipe 中に誤って
@@ -606,39 +779,161 @@
       // しきい値は「フレーム遅延の許容」と「ゲーム切替の即時無効化」のバランス。
       var PANEL_RECT_STALE_MS = 500;
 
-      // タッチ位置 (clientX, clientY) が metropolis のパネル領域内かを判定。
-      // rect が無い / stale / `<pre>` が無い場合は false。
-      function isPointInMetropolisPanel(clientX, clientY) {
-        var rect = window.metropolisPanelRect;
-        if (!rect) return false;
+      // Rust 側が書き出した矩形 (cell 座標) を画面の px へ直す。
+      // rect が無い / stale / `<pre>` が無い場合は null。
+      function rectInPixels(rect) {
+        if (!rect) return null;
         var now = (performance && performance.now) ? performance.now() : 0;
         if (typeof rect.updatedAt !== 'number'
             || now - rect.updatedAt > PANEL_RECT_STALE_MS) {
-          return false;
+          return null;
         }
-        var pre = document.querySelector('pre');
-        if (!pre) return false;
-        var pr = pre.getBoundingClientRect();
-        if (pr.width <= 0 || pr.height <= 0) return false;
-        var text = pre.textContent || '';
-        var lines = text.split('\n');
-        var cols = lines[0] ? lines[0].length : 0;
-        var rows = lines.length;
-        if (cols <= 0 || rows <= 0) return false;
+        // 1行が1つの <pre>。全角文字を含む行は文字数がセル数より少ないので、
+        // 最も長い行の文字数を列数とみなす。
+        var pres = document.querySelectorAll('pre');
+        if (pres.length === 0) return null;
+        var pr = pres[0].getBoundingClientRect();
+        if (pr.width <= 0 || pr.height <= 0) return null;
+        var cols = 0;
+        for (var i = 0; i < pres.length; i++) {
+          cols = Math.max(cols, (pres[i].textContent || '').length);
+        }
+        if (cols <= 0) return null;
         var cellW = pr.width / cols;
-        var cellH = pr.height / rows;
-        var col = Math.floor((clientX - pr.left) / cellW);
-        var row = Math.floor((clientY - pr.top) / cellH);
-        return col >= rect.x && col < rect.x + rect.w
-            && row >= rect.y && row < rect.y + rect.h;
+        return {
+          left: pr.left + rect.x * cellW,
+          right: pr.left + (rect.x + rect.w) * cellW,
+          top: pr.top + rect.y * pr.height,
+          bottom: pr.top + (rect.y + rect.h) * pr.height
+        };
       }
 
+      function isPointInRect(rect, clientX, clientY) {
+        var px = rectInPixels(rect);
+        return !!px && clientX >= px.left && clientX < px.right
+            && clientY >= px.top && clientY < px.bottom;
+      }
+
+      // 常夜灯の戦場 (`window.everlightSteerRect`) で始まった指の動きは、
+      // スワイプ (スクロールキー) ではなく「灯をなぞって動かす操作」にする。
+      // 触れた瞬間と動くたびに指の位置へ mousedown を合成し、以降は通常の
+      // タップと同じ経路でセルへ変換される。
+      //
+      // 高さは触れ始めた位置に固定し、左右は戦場の端で止める。指が戦場から
+      // はみ出しても、灯は端までついてくる。
+      var steering = false;
+      var steerTouchId = null, steerY = 0;
+      function steerTo(clientX) {
+        // 戦場が消えた後 (選択モーダル・夜番の終わり) は送らない。なぞって
+        // いた指が、次に出た画面のボタンを押すのを防ぐ。
+        var field = rectInPixels(window.everlightSteerRect);
+        if (!field) return;
+        var x = Math.min(Math.max(clientX, field.left + 1), field.right - 1);
+        document.dispatchEvent(new MouseEvent('mousedown', {
+          clientX: x, clientY: steerY, button: 0, bubbles: true
+        }));
+      }
+      function findTouch(list, id) {
+        for (var i = 0; i < list.length; i++) if (list[i].identifier === id) return list[i];
+        return null;
+      }
+
+      // 指とマウスを1本のポインタにまとめ、ゲームが毎フレーム読めるようにする
+      // (src/pointer.rs)。`window.dotPointerRect` の中で始まった動きだけを追い、
+      // その間はスワイプにもタップにもしない。範囲の外へ出ても端で止めて追う。
+      var pointer = { x: 0.5, y: 0.5, down: false, presses: 0, releases: 0 };
+      var pointerTouchId = null, pointerMouse = false;
+      window.__readDotPointer = function() {
+        return [pointer.x, pointer.y, pointer.down ? 1 : 0, pointer.presses, pointer.releases];
+      };
+      function movePointer(clientX, clientY) {
+        var px = rectInPixels(window.dotPointerRect);
+        if (!px) return;
+        pointer.x = Math.min(Math.max((clientX - px.left) / (px.right - px.left), 0), 1);
+        pointer.y = Math.min(Math.max((clientY - px.top) / (px.bottom - px.top), 0), 1);
+      }
+      function pressPointer(clientX, clientY) {
+        movePointer(clientX, clientY);
+        pointer.down = true;
+        pointer.presses++;
+      }
+      function releasePointer() {
+        if (!pointer.down) return;
+        pointer.down = false;
+        pointer.releases++;
+      }
       document.addEventListener('touchstart', function(e) {
+        if (pointerTouchId !== null && findTouch(e.touches, pointerTouchId)) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          return;
+        }
+        // 指が離れた知らせは、行が作り直されると届かないことがある。
+        releasePointer();
+        pointerTouchId = null;
+        var t = e.changedTouches[0];
+        if (!isPointInRect(window.dotPointerRect, t.clientX, t.clientY)) return;
+        pointerTouchId = t.identifier;
+        pressPointer(t.clientX, t.clientY);
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }, { passive: false });
+      document.addEventListener('touchmove', function(e) {
+        if (pointerTouchId === null) return;
+        var t = findTouch(e.touches, pointerTouchId);
+        if (t) movePointer(t.clientX, t.clientY);
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }, { passive: false });
+      ['touchend', 'touchcancel'].forEach(function(name) {
+        document.addEventListener(name, function(e) {
+          if (pointerTouchId === null || findTouch(e.touches, pointerTouchId)) return;
+          pointerTouchId = null;
+          releasePointer();
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        }, { passive: false });
+      });
+      // 画面の大きさが変わると行 (<pre>) が作り直され、押していた指を見失う。
+      ['resize', 'blur'].forEach(function(name) {
+        window.addEventListener(name, function() {
+          pointerTouchId = null;
+          pointerMouse = false;
+          releasePointer();
+        });
+      });
+      document.addEventListener('mousedown', function(e) {
+        if (!e.isTrusted || e.button !== 0) return;
+        pointerMouse = isPointInRect(window.dotPointerRect, e.clientX, e.clientY);
+        if (pointerMouse) {
+          // 押したまま動かすと、盤の上の文字が青く選択されてしまう。
+          e.preventDefault();
+          pressPointer(e.clientX, e.clientY);
+        }
+      });
+      document.addEventListener('mousemove', function(e) {
+        // 押していない間も位置だけは追い、落とす場所の下見に使う。
+        if (pointerMouse || (!pointer.down && isPointInRect(window.dotPointerRect, e.clientX, e.clientY))) {
+          movePointer(e.clientX, e.clientY);
+        }
+      });
+      document.addEventListener('mouseup', function() {
+        if (pointerMouse) releasePointer();
+        pointerMouse = false;
+      });
+
+      document.addEventListener('touchstart', function(e) {
+        // なぞっている最中に手のひらや別の指が触れても、操作を途切れさせない。
+        if (steering && findTouch(e.touches, steerTouchId)) {
+          e.preventDefault();
+          return;
+        }
         if (e.touches.length !== 1) {
           startX = startY = lastY = null;
           isSwipe = false;
           swipeAccum = 0;
           swipeTargetIsPanel = false;
+          steering = false;
           return;
         }
         var t = e.touches[0];
@@ -647,13 +942,25 @@
         lastY = t.clientY;
         isSwipe = false;
         swipeAccum = 0;
-        swipeTargetIsPanel = isPointInMetropolisPanel(t.clientX, t.clientY);
+        swipeTargetIsPanel = isPointInRect(window.metropolisPanelRect, t.clientX, t.clientY);
+        steering = isPointInRect(window.everlightSteerRect, t.clientX, t.clientY);
+        if (steering) {
+          steerTouchId = t.identifier;
+          steerY = t.clientY;
+          steerTo(t.clientX);
+        }
         // ここでは preventDefault しても OK だが、swipe 後の touchend に
         // mousedown を遅延させるため、ここではまだ何もしない。
         e.preventDefault();
       }, { passive: false });
 
       document.addEventListener('touchmove', function(e) {
+        if (steering) {
+          e.preventDefault();
+          var finger = findTouch(e.touches, steerTouchId);
+          if (finger) steerTo(finger.clientX);
+          return;
+        }
         if (startY === null || e.touches.length !== 1) return;
         var t = e.touches[0];
         var dx = Math.abs(t.clientX - startX);
@@ -688,10 +995,11 @@
       }, { passive: false });
 
       document.addEventListener('touchend', function(e) {
+        if (steering && findTouch(e.touches, steerTouchId)) return;
         if (startX === null) return;
         // tap として確定 (swipe してない) → 既存通り synthetic mousedown を発火。
         // swipe だった場合は何もしない (key dispatch は touchmove 内で完了)。
-        if (!isSwipe) {
+        if (!isSwipe && !steering) {
           // iOS の触覚は実ジェスチャ内でしか鳴らないため、合成 mousedown を
           // dispatch する前にこの実 touchend のコールスタックで発火させる。
           iosTapHaptic();
@@ -706,14 +1014,27 @@
         isSwipe = false;
         swipeAccum = 0;
         swipeTargetIsPanel = false;
+        steering = false;
       }, { passive: false });
+
+      // マウスでも、ボタンを押したまま動かせば灯がついてくる。
+      var mouseSteering = false;
+      document.addEventListener('mousedown', function(e) {
+        if (!e.isTrusted) return;
+        mouseSteering = isPointInRect(window.everlightSteerRect, e.clientX, e.clientY);
+        if (mouseSteering) steerY = e.clientY;
+      });
+      document.addEventListener('mouseup', function() { mouseSteering = false; });
+      document.addEventListener('mousemove', function(e) {
+        if (mouseSteering && (e.buttons & 1)) steerTo(e.clientX);
+      });
 
       // マウスホイール: デスクトップでも自然にスクロールできるように。
       // ホイール位置が metropolis パネル内なら J/K (panel scroll)、
       // それ以外なら j/k (viewport scroll) を dispatch。
       document.addEventListener('wheel', function(e) {
         if (e.deltaY === 0) return;
-        var inPanel = isPointInMetropolisPanel(e.clientX, e.clientY);
+        var inPanel = isPointInRect(window.metropolisPanelRect, e.clientX, e.clientY);
         var down = e.deltaY > 0;
         var key;
         if (inPanel) {

@@ -36,9 +36,10 @@ pub const MENU_SELECT_PACHINKO: u16 = 6;
 pub const MENU_SELECT_SETTINGS: u16 = 7;
 pub const MENU_SCROLL_UP: u16 = 8;
 pub const MENU_SCROLL_DOWN: u16 = 9;
+pub const MENU_SELECT_PROTO: u16 = 20;
 
-/// Last valid index of the main menu cards (6 games + settings → 0..=6).
-const MENU_LAST_INDEX: u8 = 6;
+/// Last valid index of the main menu cards (試作 + 6 games + settings → 0..=7).
+const MENU_LAST_INDEX: u8 = 7;
 
 /// Cursor → menu action, used for the A button on the main menu.
 enum MenuPick {
@@ -48,12 +49,13 @@ enum MenuPick {
 
 fn menu_pick_for(idx: u8) -> MenuPick {
     match idx {
-        0 => MenuPick::Game(GameChoice::Cookie),
-        1 => MenuPick::Game(GameChoice::Abyss),
-        2 => MenuPick::Game(GameChoice::Metropolis),
-        3 => MenuPick::Game(GameChoice::Everlight),
-        4 => MenuPick::Game(GameChoice::StarRing),
-        5 => MenuPick::Game(GameChoice::Pachinko),
+        0 => MenuPick::Game(GameChoice::Proto),
+        1 => MenuPick::Game(GameChoice::Cookie),
+        2 => MenuPick::Game(GameChoice::Abyss),
+        3 => MenuPick::Game(GameChoice::Metropolis),
+        4 => MenuPick::Game(GameChoice::Everlight),
+        5 => MenuPick::Game(GameChoice::StarRing),
+        6 => MenuPick::Game(GameChoice::Pachinko),
         _ => MenuPick::Settings,
     }
 }
@@ -71,6 +73,7 @@ type MenuEntry = (char, &'static str, &'static str, u16, char, Color);
 /// 先頭の digit は数字キーによるショートカット (dispatch_event 参照) を
 /// 常時可視化する — 存在を知らないと使われない機能だったため。
 const MENU_ENTRIES: &[MenuEntry] = &[
+    ('0', "試作", "ひろがる街 / ほか 12本", MENU_SELECT_PROTO, '▶', theme::accent(&GameChoice::Proto)),
     ('1', "Cookie Factory", "クッキーをクリックして増やす放置ゲーム", MENU_SELECT_COOKIE, '▶', theme::accent(&GameChoice::Cookie)),
     ('2', "深淵潜行 (Abyss Idle)", "自動戦闘で深層を目指す放置型ローグダンジョン", MENU_SELECT_ABYSS, '▶', theme::accent(&GameChoice::Abyss)),
     ('3', "Idle Metropolis", "AIが街を建てるのを眺める放置シティビルダー", MENU_SELECT_METROPOLIS, '▶', theme::accent(&GameChoice::Metropolis)),
@@ -91,6 +94,7 @@ const SETTINGS_CONFIRM_YES: u16 = 16;
 const SETTINGS_CONFIRM_NO: u16 = 17;
 const SETTINGS_SCROLL_UP: u16 = 18;
 const SETTINGS_SCROLL_DOWN: u16 = 19;
+const SETTINGS_RESET_PROTO: u16 = 21;
 /// 1クリック/1行キー入力あたりのスクロール量。
 const SETTINGS_SCROLL_STEP: i32 = 3;
 
@@ -275,6 +279,9 @@ fn dispatch_event(event: &InputEvent, app_state: &Rc<RefCell<AppState>>) {
     match &mut *state {
         AppState::Menu { scroll: _, selected } => {
             let direct = match event {
+                InputEvent::Key('0') | InputEvent::Click(_, MENU_SELECT_PROTO) => {
+                    Some(MenuPick::Game(GameChoice::Proto))
+                }
                 InputEvent::Key('1') | InputEvent::Click(_, MENU_SELECT_COOKIE) => {
                     Some(MenuPick::Game(GameChoice::Cookie))
                 }
@@ -378,6 +385,9 @@ fn dispatch_event(event: &InputEvent, app_state: &Rc<RefCell<AppState>>) {
                     InputEvent::Key('5') | InputEvent::Click(_, SETTINGS_RESET_STARRINGE) => {
                         *confirm_reset = Some(GameChoice::StarRing);
                     }
+                    InputEvent::Key('0') | InputEvent::Click(_, SETTINGS_RESET_PROTO) => {
+                        *confirm_reset = Some(GameChoice::Proto);
+                    }
                     InputEvent::Key('6') | InputEvent::Click(_, SETTINGS_RESET_PACHINKO) => {
                         *confirm_reset = Some(GameChoice::Pachinko);
                     }
@@ -427,6 +437,7 @@ fn perform_reset(game: &GameChoice) {
         GameChoice::Everlight => cli_sim_game_escape::games::everlight::save::delete_save(),
         GameChoice::StarRing => cli_sim_game_escape::games::starringe::save::delete_save(),
         GameChoice::Pachinko => cli_sim_game_escape::games::pachinko::save::delete_save(),
+        GameChoice::Proto => cli_sim_game_escape::games::proto::delete_saves(),
     }
     #[cfg(not(target_arch = "wasm32"))]
     let _ = game;
@@ -501,7 +512,11 @@ fn main() -> io::Result<()> {
             // Get current timestamp for game time.  Without a high-res clock
             // the game effectively pauses (delta_ticks stays 0), which is
             // acceptable for the rare headless / no-Performance-API case.
-            let delta_ticks = game_time.borrow_mut().update(now_ms().unwrap_or(0.0));
+            let (delta_ticks, frame_alpha) = {
+                let mut clock = game_time.borrow_mut();
+                let ticks = clock.update(now_ms().unwrap_or(0.0));
+                (ticks, clock.alpha())
+            };
 
             let mut state = app_state.borrow_mut();
             // Stamp the frame with the scope of click targets it'll register,
@@ -524,6 +539,7 @@ fn main() -> io::Result<()> {
                     if delta_ticks > 0 {
                         game.tick(delta_ticks);
                     }
+                    game.set_frame_alpha(frame_alpha);
 
                     game.render(f, size, &click_state);
 
@@ -991,6 +1007,18 @@ fn render_settings_main(
         SETTINGS_RESET_PACHINKO,
     );
 
+    cl.push(Line::from(""));
+
+    // 試作
+    cl.push_clickable(
+        Line::from(vec![
+            Span::styled(" ✕ ", Style::default().fg(Color::Red)),
+            Span::styled("試作", Style::default().fg(Color::White)),
+            Span::styled(" — データをリセット", Style::default().fg(Color::DarkGray)),
+        ]),
+        SETTINGS_RESET_PROTO,
+    );
+
     let block = Block::default()
         .borders(borders)
         .border_style(Style::default().fg(Color::Green))
@@ -1016,6 +1044,7 @@ fn render_confirm_dialog(
         GameChoice::Everlight => "常夜灯",
         GameChoice::StarRing => "星環",
         GameChoice::Pachinko => "玉響",
+        GameChoice::Proto => "試作",
     };
 
     let mut cl = ClickableList::new();
@@ -1104,7 +1133,8 @@ mod tests {
     /// 「selected=i で描画した時、そのカード自身のタップ対象は必ず見える
     /// 範囲に入る」という auto-scroll の契約を検証する。
     fn assert_selected_card_is_always_reachable(width: u16, height: u16) {
-        const ACTION_IDS: [u16; 7] = [
+        const ACTION_IDS: [u16; 8] = [
+            MENU_SELECT_PROTO,
             MENU_SELECT_COOKIE,
             MENU_SELECT_ABYSS,
             MENU_SELECT_METROPOLIS,
@@ -1137,6 +1167,7 @@ mod tests {
     #[test]
     fn number_key_tap_and_cursor_open_the_card_shown_on_screen() {
         let expected = [
+            ("試作", Some(GameChoice::Proto)),
             ("Cookie Factory", Some(GameChoice::Cookie)),
             ("深淵潜行 (Abyss Idle)", Some(GameChoice::Abyss)),
             ("Idle Metropolis", Some(GameChoice::Metropolis)),
@@ -1177,6 +1208,7 @@ mod tests {
             ('4', SETTINGS_RESET_EVERLIGHT, GameChoice::Everlight),
             ('5', SETTINGS_RESET_STARRINGE, GameChoice::StarRing),
             ('6', SETTINGS_RESET_PACHINKO, GameChoice::Pachinko),
+            ('0', SETTINGS_RESET_PROTO, GameChoice::Proto),
         ];
         for (key, action_id, choice) in rows {
             for event in [InputEvent::Key(key), InputEvent::Click(ClickScope::Settings, action_id)] {

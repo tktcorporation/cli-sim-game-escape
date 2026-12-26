@@ -2,10 +2,10 @@
 
 use crate::critique::frame::{capture_frame, ScreenSnapshot};
 use crate::critique::probe::{ActionFact, ProbeFacts, Subject};
-use crate::games::everlight::actions::{CAMP_START_VIGIL, CAMP_TAB_PREPARE, LANE_CLICK_BASE};
+use crate::games::everlight::actions::{steer_action, steer_ratio, CAMP_START_VIGIL, CAMP_TAB_PREPARE};
 use crate::games::everlight::logic;
 use crate::games::everlight::render;
-use crate::games::everlight::state::{CampTab, EverlightState, Phase, COLUMNS, WORLD_W};
+use crate::games::everlight::state::{lane_center_x, CampTab, EverlightState, Phase, COLUMNS, WORLD_W};
 
 pub struct EverlightSubject {
     state: EverlightState,
@@ -58,7 +58,7 @@ impl Subject for EverlightSubject {
                 phase: "vigil".into(),
                 next_goal: Some(format!("第{}波", self.state.wave)),
                 actions: vec![ActionFact {
-                    id: LANE_CLICK_BASE + self.state.lantern.target_lane as u16,
+                    id: steer_action(self.state.lantern.target_x / WORLD_W),
                     label: "灯".into(),
                     hint: None,
                     primary: true,
@@ -101,9 +101,8 @@ impl Subject for EverlightSubject {
             self.state.camp_tab = CampTab::Prepare;
             return true;
         }
-        if (LANE_CLICK_BASE..LANE_CLICK_BASE + COLUMNS as u16).contains(&action_id) {
-            let lane = (action_id - LANE_CLICK_BASE) as usize;
-            logic::set_lantern_target_lane(&mut self.state, lane);
+        if let Some(ratio) = steer_ratio(action_id) {
+            logic::steer_lantern_to(&mut self.state, ratio * WORLD_W);
             return true;
         }
         false
@@ -115,7 +114,7 @@ impl Subject for EverlightSubject {
             Phase::Vigil => {
                 // シミュレーターと同じく、敵が多いレーンへ灯を向ける。
                 // 固定レーン再タップは no-op で feedback を落とすだけなので避ける。
-                let mut counts = vec![0u32; COLUMNS];
+                let mut counts = [0u32; COLUMNS];
                 let lane_w = WORLD_W / COLUMNS as f64;
                 for e in &self.state.enemies {
                     let lane = ((e.x / lane_w) as usize).min(COLUMNS - 1);
@@ -132,7 +131,7 @@ impl Subject for EverlightSubject {
                 } else {
                     best
                 };
-                Some(LANE_CLICK_BASE + lane as u16)
+                Some(steer_action(lane_center_x(lane) / WORLD_W))
             }
         }
     }

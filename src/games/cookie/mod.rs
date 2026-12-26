@@ -372,6 +372,14 @@ impl CookieGame {
     }
 }
 
+impl CookieGame {
+    fn flush_save(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        save::save_game(&self.state);
+        self.save_countdown = save::AUTOSAVE_INTERVAL;
+    }
+}
+
 impl Game for CookieGame {
     fn choice(&self) -> GameChoice {
         GameChoice::Cookie
@@ -390,10 +398,14 @@ impl Game for CookieGame {
         // オートセーブ (WASM環境のみ)
         self.save_countdown = self.save_countdown.saturating_sub(delta_ticks);
         if self.save_countdown == 0 {
-            #[cfg(target_arch = "wasm32")]
-            save::save_game(&self.state);
-            self.save_countdown = save::AUTOSAVE_INTERVAL;
+            self.flush_save();
         }
+    }
+
+    /// メニューへ戻るとこのインスタンスは破棄される。定期オートセーブを
+    /// 待つと、直前の最大30秒ぶんの進みが消える。
+    fn on_leave(&mut self) {
+        self.flush_save();
     }
 
     fn render(&self, f: &mut Frame, area: Rect, click_state: &Rc<RefCell<ClickState>>) {
@@ -705,5 +717,14 @@ mod tests {
         game.handle_input(&click(PRESTIGE_RESET));
         // After prestige, cookies should be reset
         assert!(game.state.cookies < 1.0);
+    }
+
+    #[test]
+    fn leaving_saves_without_waiting_for_the_autosave_timer() {
+        let mut game = CookieGame::new();
+        game.tick(100);
+        assert!(game.save_countdown < save::AUTOSAVE_INTERVAL);
+        game.on_leave();
+        assert_eq!(game.save_countdown, save::AUTOSAVE_INTERVAL);
     }
 }

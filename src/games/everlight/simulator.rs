@@ -10,29 +10,33 @@
 #![cfg(test)]
 
 use super::logic;
-use super::state::{EnemyKind, EverlightState, Phase, WeaponKind, COLUMNS, MAX_LEVEL, WORLD_W};
+use super::state::{
+    lane_center_x, BoonKind, EnemyKind, EverlightState, Phase, WeaponKind, AIM_HALF_WIDTH, COLUMNS, EMBER_REST_Y, LANTERN_Y,
+    MAX_LEVEL, WORLD_W,
+};
 
 /// 拠点では買える強化を買い切り、解放済みの最大ランクを選んでから出陣し、
-/// 夜番中はレベルアップを常に1番目の選択肢で受け取り、5tickごとに最も
-/// 敵が密集しているレーン (宝箱があればそちらを優先) へ灯を寄せる、
-/// という単純な自動プレイ方策。ランクを常に最大まで上げてから出るのは、
+/// 夜番中は強化を武器優先 (`preferred_boon`) で受け取り、5tickごとに
+/// `reposition_lantern` で灯を動かす自動プレイ方策。ランクを常に最大まで上げてから出るのは、
 /// 長時間シミュレーションでランクスケーリングが破綻を起こさないか
 /// (パニックしないか) を実際に踏ませて検証するため。
 fn auto_play_tick(state: &mut EverlightState, tick_index: u64) {
     match state.phase {
         Phase::Camp => {
-            while logic::purchase_light(state)
-                || logic::purchase_power(state)
+            // 使える手札を増やすのを先に、残りを恒久強化へ回す。
+            while WeaponKind::all().iter().any(|&k| logic::purchase_weapon_unlock(state, k))
                 || logic::purchase_extra_slot(state)
                 || logic::purchase_extra_weapon_slot(state)
-                || WeaponKind::all().iter().any(|&k| logic::purchase_weapon_unlock(state, k))
+                || logic::purchase_light(state)
+                || logic::purchase_power(state)
             {}
             logic::select_rank(state, state.camp.max_unlocked_rank);
             logic::start_vigil(state);
         }
         Phase::Vigil => {
             if state.pending_boons.is_some() {
-                logic::choose_boon(state, 0);
+                let pick = preferred_boon(state);
+                logic::choose_boon(state, pick);
             } else if tick_index.is_multiple_of(5) {
                 reposition_lantern(state);
             }
@@ -41,22 +45,31 @@ fn auto_play_tick(state: &mut EverlightState, tick_index: u64) {
     logic::tick(state);
 }
 
-fn lane_of(x: f64) -> usize {
-    let lane_w = WORLD_W / COLUMNS as f64;
-    ((x / lane_w) as usize).min(COLUMNS - 1)
-}
-
+/// 人が指でやっていることを単純化した立ち回り。
+///
+///   1. 防衛線に迫っている敵が光の柱の外にいれば、そこへ向かう
+///   2. 手前に宝箱が落ちてきていれば受け止める
+///   3. 燻っている残り火を拾いに行く
+///   4. どれも無ければ、敵が最も多く柱に入る位置へ寄せる
 fn reposition_lantern(state: &mut EverlightState) {
-    if let Some(chest) = state.chests.first() {
-        logic::set_lantern_target_lane(state, lane_of(chest.x));
-        return;
-    }
-    let mut counts = [0u32; COLUMNS];
-    for e in &state.enemies {
-        counts[lane_of(e.x)] += 1;
-    }
-    if let Some((lane, _)) = counts.iter().enumerate().max_by_key(|&(_, c)| *c) {
-        logic::set_lantern_target_lane(state, lane);
+    const DANGER_Y: f64 = LANTERN_Y - 45.0;
+    let x = state.lantern.x;
+    let danger = state
+        .enemies
+        .iter()
+        .filter(|e| e.y > DANGER_Y && e.y < LANTERN_Y && (e.x - x).abs() > AIM_HALF_WIDTH * 0.8)
+        .max_by(|a, b| a.y.total_cmp(&b.y))
+        .map(|e| e.x);
+    let nearest = |xs: Vec<f64>| xs.into_iter().min_by(|a, b| (a - x).abs().total_cmp(&(b - x).abs()));
+    let chest = nearest(state.chests.iter().filter(|c| c.y > DANGER_Y).map(|c| c.x).collect());
+    let ember = nearest(state.ember_drops.iter().filter(|d| !d.caught && d.y >= EMBER_REST_Y).map(|d| d.x).collect());
+    let densest = || {
+        (0..COLUMNS)
+            .map(lane_center_x)
+            .max_by_key(|&c| state.enemies.iter().filter(|e| (e.x - c).abs() <= AIM_HALF_WIDTH).count())
+    };
+    if let Some(target) = danger.or(chest).or(ember).or_else(densest) {
+        logic::steer_lantern_to(state, target);
     }
 }
 
@@ -171,7 +184,8 @@ fn boons_are_actually_acquired_over_a_long_vigil() {
             break;
         }
         if state.pending_boons.is_some() {
-            logic::choose_boon(&mut state, 0);
+            let pick = preferred_boon(&state);
+            logic::choose_boon(&mut state, pick);
         } else if t.is_multiple_of(5) {
             reposition_lantern(&mut state);
         }
@@ -344,7 +358,8 @@ fn even_maxed_out_investment_eventually_ends_every_vigil() {
         let mut t = 0u64;
         while state.phase == Phase::Vigil && t < MAX_TICKS {
             if state.pending_boons.is_some() {
-                logic::choose_boon(&mut state, 0);
+                let pick = preferred_boon(&state);
+                logic::choose_boon(&mut state, pick);
             } else if t.is_multiple_of(5) {
                 reposition_lantern(&mut state);
             }
@@ -396,7 +411,8 @@ fn enemy_density_report() {
     let mut t = 0u64;
     while state.phase == Phase::Vigil && t < 20_000 {
         if state.pending_boons.is_some() {
-            logic::choose_boon(&mut state, 0);
+            let pick = preferred_boon(&state);
+            logic::choose_boon(&mut state, pick);
         } else if t.is_multiple_of(5) {
             reposition_lantern(&mut state);
         }
@@ -410,4 +426,171 @@ fn enemy_density_report() {
         }
     }
     eprintln!("[everlight/density] enemies_on_field_by_wave={max_enemies_by_wave:?}");
+}
+
+/// 初めて遊ぶ人の立ち回り。`reposition_lantern` と同じ狙いを持つが、
+/// 1.5秒に1度しか判断せず、止める位置も最大1レーン強ずれる。
+fn clumsy_reposition(state: &mut EverlightState) {
+    if !state.elapsed_ticks.is_multiple_of(15) {
+        return;
+    }
+    reposition_lantern(state);
+    let slip = (state.elapsed_ticks / 15).wrapping_mul(7919) % 25;
+    let x = state.lantern.target_x + slip as f64 - 12.0;
+    logic::steer_lantern_to(state, x);
+}
+
+/// 強化を何も買っていない最初の夜番を1回遊んだ記録。
+struct FirstNight {
+    wave: u32,
+    survival_ticks: u64,
+    boon_ticks: Vec<u64>,
+    kills_in_first_30s: u32,
+    /// 最初の30秒に画面にいた敵の平均。
+    early_density: f64,
+    /// 波ごとの、画面にいた敵の平均。
+    density_by_wave: Vec<f64>,
+    ember: u32,
+    chests: u32,
+    kills: u32,
+}
+
+/// 武器を伸ばす選択肢があればそれを、無ければ先頭を取る。
+fn preferred_boon(state: &EverlightState) -> usize {
+    let is_weapon =
+        |k: BoonKind| matches!(k, BoonKind::NewWeapon(_) | BoonKind::LevelWeapon(_) | BoonKind::Evolve(_));
+    state.pending_boons.and_then(|options| options.iter().position(|o| is_weapon(o.kind))).unwrap_or(0)
+}
+
+fn play_first_night(
+    seed: u32,
+    steer: impl Fn(&mut EverlightState),
+    choose: impl Fn(&EverlightState) -> usize,
+) -> FirstNight {
+    let mut state = EverlightState::new();
+    state.rng_state = seed;
+    logic::start_vigil(&mut state);
+    let mut boon_ticks = Vec::new();
+    let (mut early_sum, mut kills_in_first_30s) = (0usize, 0);
+    let mut by_wave: Vec<(usize, usize)> = Vec::new();
+    while state.phase == Phase::Vigil && state.elapsed_ticks < 20_000 {
+        if state.pending_boons.is_some() {
+            boon_ticks.push(state.elapsed_ticks);
+            let pick = choose(&state);
+            logic::choose_boon(&mut state, pick);
+            continue;
+        }
+        if state.elapsed_ticks.is_multiple_of(5) {
+            steer(&mut state);
+        }
+        logic::tick(&mut state);
+        if state.elapsed_ticks <= 300 {
+            early_sum += state.enemies.len();
+            kills_in_first_30s = state.kill_count;
+        }
+        let w = state.wave as usize - 1;
+        by_wave.resize(by_wave.len().max(w + 1), (0, 0));
+        by_wave[w].0 += state.enemies.len();
+        by_wave[w].1 += 1;
+    }
+    FirstNight {
+        wave: state.best_wave,
+        survival_ticks: state.best_survival_ticks,
+        boon_ticks,
+        kills_in_first_30s,
+        early_density: early_sum as f64 / 300.0,
+        density_by_wave: by_wave.iter().map(|&(sum, n)| sum as f64 / n.max(1) as f64).collect(),
+        ember: state.ember,
+        chests: state.chest_caught_count,
+        kills: state.kill_count,
+    }
+}
+
+fn quantile<T: PartialOrd + Copy>(mut v: Vec<T>, q: f64) -> T {
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    v[(v.len() as f64 * q) as usize]
+}
+
+fn median<T: PartialOrd + Copy>(v: Vec<T>) -> T {
+    quantile(v, 0.5)
+}
+
+/// 最初の夜番の手応えのレポート。
+/// `cargo test everlight::simulator::first_night_report -- --nocapture`
+#[test]
+fn first_night_report() {
+    type Steer = fn(&mut EverlightState);
+    type Choose = fn(&EverlightState) -> usize;
+    let policies: [(&str, Steer, Choose); 4] = [
+        ("still", |_| {}, preferred_boon),
+        ("clumsy, random boons", clumsy_reposition, |_| 0),
+        ("clumsy", clumsy_reposition, preferred_boon),
+        ("skilled", reposition_lantern, preferred_boon),
+    ];
+    for (name, steer, choose) in policies {
+        let nights: Vec<FirstNight> = (1..=60).map(|seed| play_first_night(seed, steer, choose)).collect();
+        let boon = |i: usize| {
+            median(nights.iter().map(|n| n.boon_ticks.get(i).copied().unwrap_or(n.survival_ticks)).collect()) / 10
+        };
+        let density: Vec<String> = (0..12)
+            .filter_map(|w| {
+                let v: Vec<f64> = nights.iter().filter_map(|n| n.density_by_wave.get(w).copied()).collect();
+                (v.len() > 10).then(|| format!("{:.0}", v.iter().sum::<f64>() / v.len() as f64))
+            })
+            .collect();
+        eprintln!(
+            "[everlight/first_night] {name}: wave={} (p25 {}, p75 {}) survival={}s boons={} (1st {}s, 2nd {}s, 3rd {}s, 5th {}s) \
+             kills30s={} early_density={:.1} ember={} chests={} kills={} density_by_wave={}",
+            median(nights.iter().map(|n| n.wave).collect()),
+            quantile(nights.iter().map(|n| n.wave).collect(), 0.25),
+            quantile(nights.iter().map(|n| n.wave).collect(), 0.75),
+            median(nights.iter().map(|n| n.survival_ticks).collect::<Vec<_>>()) / 10,
+            median(nights.iter().map(|n| n.boon_ticks.len()).collect()),
+            boon(0),
+            boon(1),
+            boon(2),
+            boon(4),
+            median(nights.iter().map(|n| n.kills_in_first_30s).collect()),
+            median(nights.iter().map(|n| n.early_density).collect()),
+            median(nights.iter().map(|n| n.ember).collect()),
+            median(nights.iter().map(|n| n.chests).collect()),
+            median(nights.iter().map(|n| n.kills).collect()),
+            density.join("/"),
+        );
+    }
+}
+
+/// 灯を動かすことが結果に効くことの検証。動かさなくても同じだけ進めるなら、
+/// 唯一の操作に意味が無い。
+#[test]
+fn moving_the_lantern_beats_standing_still() {
+    let wave_with = |steer: fn(&mut EverlightState)| {
+        median((1..=40).map(|seed| play_first_night(seed, steer, preferred_boon).wave).collect())
+    };
+    let (still, clumsy) = (wave_with(|_| {}), wave_with(clumsy_reposition));
+    assert!(clumsy >= still + 4, "動かした時の到達波数 {clumsy} が、動かさない時 {still} と大差ない");
+}
+
+/// 最初の1分に手応えがあることの検証: 画面に常に敵がいて、強化がすぐ選べる。
+#[test]
+fn first_minute_is_busy_and_rewards_quickly() {
+    let nights: Vec<FirstNight> =
+        (1..=40).map(|seed| play_first_night(seed, clumsy_reposition, preferred_boon)).collect();
+    let boon = |i: usize| median(nights.iter().map(|n| n.boon_ticks.get(i).copied().unwrap_or(u64::MAX)).collect());
+    assert!(boon(0) <= 150, "最初の強化まで{}tick", boon(0));
+    assert!(boon(2) <= 450, "3つめの強化まで{}tick", boon(2));
+    let density = median(nights.iter().map(|n| n.early_density).collect());
+    assert!(density >= 3.0, "最初の30秒の敵が平均{density:.1}体しか居ない");
+}
+
+/// 装備が揃った後半ほど画面が埋まっていくことの検証。
+#[test]
+fn enemies_keep_growing_denser_through_the_first_night() {
+    let nights: Vec<FirstNight> =
+        (1..=40).map(|seed| play_first_night(seed, reposition_lantern, preferred_boon)).collect();
+    let density = |wave: usize| {
+        median(nights.iter().filter_map(|n| n.density_by_wave.get(wave - 1).copied()).collect::<Vec<_>>())
+    };
+    let (early, late) = (density(2), density(10));
+    assert!(late >= early * 2.0, "第2波 {early:.1}体 → 第10波 {late:.1}体で、賑やかになっていない");
 }

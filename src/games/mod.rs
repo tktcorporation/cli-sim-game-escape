@@ -5,6 +5,7 @@ pub mod cookie;
 pub mod everlight;
 pub mod metropolis;
 pub mod pachinko;
+pub mod proto;
 pub mod starringe;
 
 use std::cell::{Cell, RefCell};
@@ -26,6 +27,12 @@ pub trait Game {
 
     /// Advance game logic by `delta_ticks` discrete ticks.
     fn tick(&mut self, delta_ticks: u32);
+
+    /// Tell the game how far the clock is between the last tick and the next
+    /// (0.0..1.0), right before `render`. Real-time games use it to draw
+    /// positions between two ticks so motion looks smooth at 60fps while
+    /// logic stays at 10 ticks/sec. No-op by default.
+    fn set_frame_alpha(&mut self, _alpha: f64) {}
 
     /// Called once, right before the player leaves this game back to the
     /// main menu. Games that only autosave on a timer/event would otherwise
@@ -52,6 +59,8 @@ pub enum GameChoice {
     StarRing,
     /// 玉響 — 釘を読んで台を選び、玉の行方に祈るパチンコ
     Pachinko,
+    /// 試作 — 触って比べるための3本 (掘る / 砂 / 花火)
+    Proto,
 }
 
 /// Top-level application state.
@@ -88,5 +97,6 @@ pub fn create_game(choice: &GameChoice) -> Box<dyn Game> {
         GameChoice::Everlight => Box::new(everlight::EverlightGame::new()),
         GameChoice::StarRing => Box::new(starringe::StarRingGame::new()),
         GameChoice::Pachinko => Box::new(pachinko::PachinkoGame::new()),
+        GameChoice::Proto => Box::new(proto::ProtoGame::new()),
     }
 }
