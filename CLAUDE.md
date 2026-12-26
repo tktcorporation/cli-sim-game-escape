@@ -16,7 +16,7 @@ Ratzilla (ratatui wrapper) を使用し、10 ticks/sec の固定タイムステ�
 - `src/games/mod.rs` — Game trait (handle_input, tick, render)
 - `src/games/cookie/` — Cookie Factory ゲーム
 - `src/games/starringe/` — 星環ゲーム
-- `src/games/proto/` — 触って比べるための試作 (並べて広げる「ひろがる街」 / 戦う放置3本: 拾う剣・いくさ絵巻・千回目の勇者 / 階を積む自販機の塔 / 深淵潜行の新しい形 / 星環の新しい形 / 自販機 / もぐら / 星獣 / 掘る / 砂 / 花火)。セーブは `proto_*` に分け、
+- `src/games/proto/` — 触って比べるための試作 (東京から西へ出店する「西へ、コンビニ」 / 並べて広げる「ひろがる街」 / 戦う放置3本: 拾う剣・いくさ絵巻・千回目の勇者 / 階を積む自販機の塔 / 深淵潜行の新しい形 / 星環の新しい形 / 自販機 / もぐら / 星獣 / 掘る / 砂 / 花火)。セーブは `proto_*` に分け、
   既存ゲームと混ぜない
 - `src/input.rs` — クリック/タップ座標変換
 - `src/pointer.rs` — 点描の面を押す・引く・離す連続操作の読み取り

@@ -1,5 +1,6 @@
 //! 試作 — 触って比べるための小さなゲーム。
 //!
+//! - 回す経営: 棚を選んで売り、東京から西へ出店する「西へ、コンビニ」
 //! - 並べる放置: 相性を見つけて広がっていく「ひろがる街」
 //! - 戦う放置: 武器と印を拾って技が変わる「拾う剣」、倒した将が仲間になる「いくさ絵巻」、短い一生を重ねる「千回目の勇者」
 //! - 回す放置: 階を積む「自販機の塔」、引き返す深さを決める「深淵潜行」、星を割る「星環」、止まらない店の「自販機」、「もぐら」
@@ -19,6 +20,7 @@ pub mod hirou;
 pub mod ikusa;
 pub mod jihan;
 pub mod kit;
+pub mod konbini;
 pub mod machi;
 pub mod mogura;
 pub mod sand;
@@ -60,9 +62,11 @@ const PICK_HIROU: u16 = 10;
 const PICK_IKUSA: u16 = 11;
 const PICK_SENKAI: u16 = 12;
 const PICK_MACHI: u16 = 13;
+const PICK_KONBINI: u16 = 14;
 
-const FRESH: [ui::Entry; 1] = [("ひろがる街", "並べて、見つけて、広げる", Color::Rgb(150, 226, 150), PICK_MACHI)];
-const OTHERS: [ui::Entry; 12] = [
+const FRESH: [ui::Entry; 1] = [("西へ、コンビニ", "並べて、売って、次の街へ", Color::Rgb(255, 196, 92), PICK_KONBINI)];
+const OTHERS: [ui::Entry; 13] = [
+    ("街", "", Color::Rgb(150, 226, 150), PICK_MACHI),
     ("拾う剣", "", Color::Rgb(150, 190, 255), PICK_HIROU),
     ("いくさ", "", Color::Rgb(255, 128, 110), PICK_IKUSA),
     ("千回目", "", Color::Rgb(255, 214, 120), PICK_SENKAI),
@@ -134,6 +138,7 @@ impl ProtoGame {
             PICK_SHINEN => Box::new(shinen::Shinen::open(seed)),
             PICK_TOWER => Box::new(tower::Tower::open(seed)),
             PICK_SENKAI => Box::new(senkai::Senkai::open(seed)),
+            PICK_KONBINI => Box::new(konbini::Konbini::open(seed)),
             PICK_MACHI => Box::new(machi::Machi::open(seed)),
             PICK_IKUSA => Box::new(ikusa::Ikusa::open(seed)),
             PICK_HIROU => Box::new(hirou::Hirou::open(seed)),
@@ -190,7 +195,7 @@ impl Game for ProtoGame {
             return match event {
                 InputEvent::Click(ClickScope::Game(GameChoice::Proto), id) => self.open(*id),
                 InputEvent::Key(c @ '1'..='9') => self.open(*c as u16 - '0' as u16),
-                InputEvent::Key(c @ 'a'..='d') => self.open(PICK_HIROU + *c as u16 - 'a' as u16),
+                InputEvent::Key(c @ 'a'..='e') => self.open(PICK_HIROU + *c as u16 - 'a' as u16),
                 _ => false,
             };
         }
@@ -235,7 +240,7 @@ impl Game for ProtoGame {
 /// 試作のセーブだけを消す。
 #[cfg(target_arch = "wasm32")]
 pub fn delete_saves() {
-    for key in [dig::SAVE_KEY, sand::SAVE_KEY, hanabi::SAVE_KEY, mogura::SAVE_KEY, seiju::SAVE_KEY, jihan::SAVE_KEY, seikan::SAVE_KEY, shinen::SAVE_KEY, tower::SAVE_KEY, hirou::SAVE_KEY, ikusa::SAVE_KEY, senkai::SAVE_KEY, machi::SAVE_KEY, jihan::OLD_SAVE_KEY, machi::OLD_SAVE_KEY] {
+    for key in [dig::SAVE_KEY, sand::SAVE_KEY, hanabi::SAVE_KEY, mogura::SAVE_KEY, seiju::SAVE_KEY, jihan::SAVE_KEY, seikan::SAVE_KEY, shinen::SAVE_KEY, tower::SAVE_KEY, hirou::SAVE_KEY, ikusa::SAVE_KEY, senkai::SAVE_KEY, machi::SAVE_KEY, konbini::SAVE_KEY, jihan::OLD_SAVE_KEY, machi::OLD_SAVE_KEY] {
         store::remove(key);
     }
 }
