@@ -1,0 +1,248 @@
+{
+  "description": "SSOT for shared agent hooks. Edit this file, then run `bun scripts/generate-agent-adapters.ts`. Do not hand-edit .claude/settings.json hooks, .cursor/hooks.json, or .codex/hooks.json.",
+  "hooks": [
+    {
+      "id": "prompt-router",
+      "script": ".claude/hooks/prompt-router.ts",
+      "claude": {
+        "event": "UserPromptSubmit",
+        "matcher": ""
+      },
+      "cursor": {
+        "event": "beforeSubmitPrompt"
+      },
+      "codex": {
+        "event": "UserPromptSubmit"
+      }
+    },
+    {
+      "id": "pre-bash-guard",
+      "script": ".claude/hooks/pre-bash-guard.ts",
+      "claude": {
+        "event": "PreToolUse",
+        "matcher": "Bash"
+      },
+      "cursor": {
+        "event": "preToolUse",
+        "matcher": "Shell"
+      },
+      "codex": {
+        "event": "PreToolUse",
+        "matcher": "^(Bash|exec_command)$"
+      }
+    },
+    {
+      "id": "pre-bash-timing",
+      "script": ".claude/hooks/pre-bash-timing.ts",
+      "claude": {
+        "event": "PreToolUse",
+        "matcher": "Bash"
+      },
+      "cursor": {
+        "event": "preToolUse",
+        "matcher": "Shell"
+      },
+      "codex": {
+        "event": "PreToolUse",
+        "matcher": "^(Bash|exec_command)$"
+      }
+    },
+    {
+      "id": "protect-config",
+      "script": ".claude/hooks/protect-config.ts",
+      "statusMessage": "Checking if file is a protected config...",
+      "claude": {
+        "event": "PreToolUse",
+        "matcher": "Write|Edit"
+      },
+      "cursor": {
+        "event": "preToolUse",
+        "matcher": "Write|StrReplace|Edit|Delete|EditNotebook"
+      },
+      "codex": {
+        "event": "PreToolUse",
+        "matcher": "Edit|Write|apply_patch"
+      }
+    },
+    {
+      "id": "rule-authoring-guard",
+      "script": ".claude/hooks/rule-authoring-guard.ts",
+      "claude": {
+        "event": "PreToolUse",
+        "matcher": "Write|Edit"
+      },
+      "cursor": {
+        "event": "preToolUse",
+        "matcher": "Write|StrReplace|Edit|Delete|EditNotebook"
+      },
+      "codex": {
+        "event": "PreToolUse",
+        "matcher": "Edit|Write|apply_patch"
+      }
+    },
+    {
+      "id": "track-edits-pre",
+      "script": ".claude/hooks/track-edits.ts",
+      "claude": {
+        "event": "PreToolUse",
+        "matcher": "Write|Edit"
+      },
+      "cursor": {
+        "event": "preToolUse",
+        "matcher": "Write|StrReplace|Edit|Delete|EditNotebook"
+      },
+      "codex": {
+        "event": "PreToolUse",
+        "matcher": "Edit|Write|apply_patch"
+      }
+    },
+    {
+      "id": "post-bash-timing",
+      "script": ".claude/hooks/post-bash-timing.ts",
+      "claude": {
+        "event": "PostToolUse",
+        "matcher": "Bash"
+      },
+      "cursor": {
+        "event": "postToolUse",
+        "matcher": "Shell"
+      },
+      "codex": {
+        "event": "PostToolUse",
+        "matcher": "^(Bash|exec_command)$"
+      }
+    },
+    {
+      "id": "post-bash-guard",
+      "script": ".claude/hooks/post-bash-guard.ts",
+      "claude": {
+        "event": "PostToolUse",
+        "matcher": "Bash"
+      },
+      "cursor": {
+        "event": "postToolUse",
+        "matcher": "Shell"
+      },
+      "codex": {
+        "event": "PostToolUse",
+        "matcher": "^(Bash|exec_command)$"
+      }
+    },
+    {
+      "id": "track-edits-post",
+      "script": ".claude/hooks/track-edits.ts",
+      "claude": {
+        "event": "PostToolUse",
+        "matcher": "Write|Edit"
+      },
+      "cursor": {
+        "event": "postToolUse",
+        "matcher": "Write|StrReplace|Edit|Delete|EditNotebook"
+      },
+      "codex": {
+        "event": "PostToolUse",
+        "matcher": "Edit|Write|apply_patch"
+      }
+    },
+    {
+      "id": "docs-lifecycle-guard",
+      "script": ".claude/hooks/docs-lifecycle-guard.ts",
+      "statusMessage": "Checking doc placement...",
+      "claude": {
+        "event": "PostToolUse",
+        "matcher": "Write|Edit"
+      },
+      "cursor": {
+        "event": "postToolUse",
+        "matcher": "Write|StrReplace|Edit|Delete|EditNotebook"
+      },
+      "codex": {
+        "event": "PostToolUse",
+        "matcher": "Edit|Write|apply_patch"
+      }
+    },
+    {
+      "id": "post-edit-guard",
+      "script": ".claude/hooks/post-edit-guard.ts",
+      "claude": {
+        "event": "PostToolUse",
+        "matcher": "Write|Edit"
+      },
+      "cursor": {
+        "event": "postToolUse",
+        "matcher": "Write|StrReplace|Edit|Delete|EditNotebook"
+      },
+      "codex": {
+        "event": "PostToolUse",
+        "matcher": "Edit|Write|apply_patch"
+      }
+    },
+    {
+      "id": "post-lint",
+      "script": ".claude/hooks/post-lint.ts",
+      "statusMessage": "Running lint on edited file...",
+      "claude": {
+        "event": "PostToolUse",
+        "matcher": "Write|Edit"
+      },
+      "cursor": {
+        "event": "postToolUse",
+        "matcher": "Write|StrReplace|Edit|Delete|EditNotebook"
+      },
+      "codex": {
+        "event": "PostToolUse",
+        "matcher": "Edit|Write|apply_patch"
+      }
+    },
+    {
+      "id": "stop-verify",
+      "script": ".claude/hooks/stop-verify.ts",
+      "statusMessage": "Running lint + test verification before completion...",
+      "claude": {
+        "event": "Stop",
+        "matcher": ""
+      },
+      "cursor": {
+        "event": "stop",
+        "loopLimit": null
+      },
+      "codex": {
+        "event": "Stop"
+      }
+    },
+    {
+      "id": "stop-pr-comments",
+      "script": ".claude/hooks/stop-pr-comments.ts",
+      "statusMessage": "Checking unresolved PR review threads...",
+      "claude": {
+        "event": "Stop",
+        "matcher": ""
+      },
+      "cursor": {
+        "event": "stop",
+        "loopLimit": null
+      },
+      "codex": {
+        "event": "Stop"
+      }
+    },
+    {
+      "id": "require-pr-self-review-mcp",
+      "script": ".claude/hooks/require-pr-self-review-mcp.ts",
+      "claude": {
+        "event": "PreToolUse",
+        "matcher": "^mcp__.+__(?:github_)?create_pull_request$",
+        "onFailure": "block"
+      },
+      "cursor": {
+        "event": "preToolUse",
+        "matcher": "^MCP:(?:github_)?create_pull_request$",
+        "failClosed": true
+      },
+      "codex": {
+        "event": "PreToolUse",
+        "matcher": "^mcp__.+__(?:github_)?create_pull_request$"
+      }
+    }
+  ]
+}
