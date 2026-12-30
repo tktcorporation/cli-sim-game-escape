@@ -18,6 +18,8 @@
 //! - 汎用: `click`, `select`, `error`
 //! - 購入系: `purchase`, `enhance`
 //! - 進化系: `level_up`
+//! - 汎用フィードバック (複数ゲームで使う想定): `damage`, `victory`
+//! - 1秒に何度も鳴る前提の軽い音: `ember`, `drill`
 //! - abyss: `gacha`, `hit_hero`, `boss_appear`, `floor_clear`, `critical`
 
 #[cfg(target_arch = "wasm32")]
@@ -57,6 +59,16 @@ pub const ERROR: &str = "error";
 pub const PURCHASE: &str = "purchase";
 pub const ENHANCE: &str = "enhance";
 pub const LEVEL_UP: &str = "level_up";
+
+// 汎用フィードバック。特定ゲームに紐付かない「衝撃」「達成」を表す。
+pub const DAMAGE: &str = "damage";
+pub const VICTORY: &str = "victory";
+
+/// 落とし物を拾う音。続けて鳴らすと JS 側で音程が上がっていき、まとめて拾う
+/// ほど気持ちよくなる。
+pub const EMBER: &str = "ember";
+/// 土を削る音。こすっている間、鳴らし続ける。
+pub const DRILL: &str = "drill";
 
 pub const GACHA: &str = "gacha";
 pub const HIT_HERO: &str = "hit_hero";

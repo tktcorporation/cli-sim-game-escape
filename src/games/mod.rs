@@ -4,6 +4,7 @@ pub mod abyss;
 pub mod cookie;
 pub mod everlight;
 pub mod metropolis;
+pub mod mogura;
 pub mod pachinko;
 pub mod starringe;
 
@@ -26,6 +27,12 @@ pub trait Game {
 
     /// Advance game logic by `delta_ticks` discrete ticks.
     fn tick(&mut self, delta_ticks: u32);
+
+    /// Tell the game how far the clock is between the last tick and the next
+    /// (0.0..1.0), right before `render`. Games that follow the finger or draw
+    /// smooth motion split each tick with it; logic elsewhere stays at
+    /// 10 ticks/sec. No-op by default.
+    fn set_frame_alpha(&mut self, _alpha: f64) {}
 
     /// Called once, right before the player leaves this game back to the
     /// main menu. Games that only autosave on a timer/event would otherwise
@@ -52,6 +59,8 @@ pub enum GameChoice {
     StarRing,
     /// 玉響 — 釘を読んで台を選び、玉の行方に祈るパチンコ
     Pachinko,
+    /// もぐら — 線を引いて出かけると、その通りに掘り進んでいる放置採掘
+    Mogura,
 }
 
 /// Top-level application state.
@@ -88,5 +97,6 @@ pub fn create_game(choice: &GameChoice) -> Box<dyn Game> {
         GameChoice::Everlight => Box::new(everlight::EverlightGame::new()),
         GameChoice::StarRing => Box::new(starringe::StarRingGame::new()),
         GameChoice::Pachinko => Box::new(pachinko::PachinkoGame::new()),
+        GameChoice::Mogura => Box::new(mogura::MoguraGame::new()),
     }
 }
