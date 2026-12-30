@@ -1,0 +1,166 @@
+//! 星環のセーブ。点ごとの傷まで残す。傷を捨てると、開き直すたびに治って、
+//! 大きい星がいつまでも割れない。
+
+use serde::{Deserialize, Serialize};
+
+use super::logic::{Gun, Star, State, MAX_TIER, SOCKETS};
+use super::planet::{Dot, Kind, Planet, Seed, RADII};
+use crate::games::proto::away::Clock;
+use crate::games::proto::Rng;
+
+#[derive(Serialize, Deserialize)]
+struct Body {
+    kind: usize,
+    size: usize,
+    tier: u32,
+    seed: u32,
+    /// 芯に残っている割合。
+    #[serde(default = "whole")]
+    core: f32,
+    /// 点ごとの残り (16進で1桁、0 は欠けた点)。無傷の星は空。
+    #[serde(default)]
+    left: String,
+}
+
+fn whole() -> f32 {
+    1.0
+}
+
+#[derive(Serialize, Deserialize)]
+struct Save {
+    time: f64,
+    coins: f64,
+    planet: Body,
+    next: Vec<Body>,
+    picked: usize,
+    #[serde(default)]
+    aim: Option<(f32, f32)>,
+    /// 光線は true。
+    guns: Vec<bool>,
+    power: u32,
+    /// (種類, 大きさ)。
+    stars: Vec<(usize, usize)>,
+    aimed: bool,
+    seed: u32,
+    #[serde(default)]
+    clock: Clock,
+}
+
+/// 夜空に残せる星の数の上限。壊れたセーブで重くならないための守り。
+const MOST_STARS: usize = 20_000;
+
+/// 傷の細かさ。
+const FULL: u32 = 15;
+
+fn pack(p: &Planet) -> Body {
+    let whole = Planet::new(p.of);
+    let digit = |i: usize| match p.dots[i] {
+        Dot::Empty => 0,
+        // 残っている点が、欠けた点に化けないようにする。
+        _ => ((p.hp[i] / whole.hp[i] * FULL as f32).round() as u32).clamp(1, FULL),
+    };
+    let touched = p.hp != whole.hp || p.dots != whole.dots;
+    let left = if touched { (0..p.dots.len()).filter_map(|i| char::from_digit(digit(i), 16)).collect() } else { String::new() };
+    Body { kind: p.of.kind as usize, size: p.of.size, tier: p.of.tier, seed: p.of.seed, core: p.core / p.core_max, left }
+}
+
+fn unpack(b: &Body) -> Option<Planet> {
+    let kind = *Kind::ALL.get(b.kind)?;
+    if b.size >= RADII.len() || b.tier > MAX_TIER {
+        return None;
+    }
+    let mut p = Planet::new(Seed { kind, size: b.size, tier: b.tier, seed: b.seed });
+    p.core = p.core_max * if b.core.is_finite() { b.core.clamp(0.0001, 1.0) } else { 1.0 };
+    for (i, v) in b.left.chars().map(|c| c.to_digit(16).unwrap_or(FULL)).enumerate().take(p.dots.len()) {
+        match p.dots[i] {
+            Dot::Empty | Dot::Core => {}
+            _ if v == 0 => p.dots[i] = Dot::Empty,
+            _ => p.hp[i] *= v as f32 / FULL as f32,
+        }
+    }
+    Some(p)
+}
+
+pub fn encode(s: &State, clock: Clock) -> Option<String> {
+    let save = Save {
+        time: s.time,
+        coins: s.coins,
+        planet: pack(&s.planet),
+        next: s.next.iter().map(pack).collect(),
+        picked: s.picked,
+        aim: s.aim,
+        guns: s.guns.iter().map(|&g| g == Gun::Beam).collect(),
+        power: s.power,
+        stars: s.stars.iter().map(|x| (x.kind as usize, x.size)).collect(),
+        aimed: s.aimed,
+        seed: s.planet.of.seed ^ s.stars.len() as u32,
+        clock,
+    };
+    serde_json::to_string(&save).ok()
+}
+
+pub fn decode(json: &str) -> Option<(State, Clock)> {
+    let save: Save = serde_json::from_str(json).ok()?;
+    let next: Vec<Planet> = save.next.iter().enumerate().filter_map(|(k, b)| unpack(b).filter(|p| p.of.size == k)).collect();
+    let guns: Vec<Gun> = save.guns.iter().take(SOCKETS).map(|&b| if b { Gun::Beam } else { Gun::Bomb }).collect();
+    if guns.is_empty() {
+        return None;
+    }
+    let mut s = State::with(unpack(&save.planet)?, next.try_into().ok()?, guns, Rng::new(save.seed));
+    s.time = if save.time.is_finite() { save.time.clamp(0.0, 1e10) } else { 0.0 };
+    s.coins = if save.coins.is_finite() { save.coins.max(0.0) } else { 0.0 };
+    s.shown = s.coins;
+    s.picked = save.picked.min(2);
+    s.aim = save.aim.filter(|a| a.0.hypot(a.1) <= s.planet.radius as f32);
+    s.power = save.power.min(1_000);
+    s.stars = save.stars.iter().take(MOST_STARS).filter_map(|&(k, size)| Some(Star { kind: *Kind::ALL.get(k)?, size: size.min(2) })).collect();
+    s.aimed = save.aimed;
+    Some((s, save.clock))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::games::proto::Touch;
+
+    #[test]
+    fn a_half_dug_planet_comes_back_in_the_same_shape() {
+        let mut s = State::new(9);
+        s.guns = vec![Gun::Beam, Gun::Bomb];
+        (0..60 * 20).for_each(|_| s.step(Touch::default()));
+        s.stars.push(Star { kind: Kind::Iron, size: 2 });
+        let (back, _) = decode(&encode(&s, Clock::default()).unwrap()).unwrap();
+        assert_eq!(back.planet.dots, s.planet.dots);
+        assert!((back.planet.core - s.planet.core).abs() < s.planet.core_max * 0.01);
+        assert_eq!((back.guns.clone(), back.stars.clone(), back.coins), (s.guns.clone(), s.stars.clone(), s.coins));
+        assert_eq!(back.next.iter().map(|p| p.of).collect::<Vec<_>>(), s.next.iter().map(|p| p.of).collect::<Vec<_>>());
+    }
+
+    /// 留守のたびに開き直しても、ずっと開いていた時と同じように割れる。
+    #[test]
+    fn a_big_planet_still_breaks_when_every_absence_ends_in_a_reload() {
+        let minutes = |reload: bool| {
+            let mut s = State::new(9);
+            (s.guns, s.power, s.picked) = (vec![Gun::Bomb; 3], 6, 2);
+            s.planet = s.next[2].clone();
+            let mut visits = 0;
+            while s.stars.is_empty() && visits < 400 {
+                s.away(60.0);
+                if reload {
+                    s = decode(&encode(&s, Clock::default()).unwrap()).unwrap().0;
+                }
+                visits += 1;
+            }
+            visits as f32
+        };
+        let (open, closed) = (minutes(false), minutes(true));
+        assert!(closed < open * 1.35, "開いたまま{open}分 / 毎回閉じる{closed}分");
+    }
+
+    #[test]
+    fn broken_saves_are_refused_instead_of_crashing() {
+        for json in ["", "{}", r#"{"time":1,"coins":1,"planet":{"kind":9,"size":0,"tier":0,"seed":1},"next":[],"picked":0,"guns":[true],"power":0,"stars":[],"aimed":true,"seed":1}"#] {
+            assert!(decode(json).is_none());
+        }
+    }
+}

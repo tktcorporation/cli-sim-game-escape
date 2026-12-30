@@ -16,7 +16,10 @@ Ratzilla (ratatui wrapper) を使用し、10 ticks/sec の固定タイムステ�
 - `src/games/mod.rs` — Game trait (handle_input, tick, render)
 - `src/games/cookie/` — Cookie Factory ゲーム
 - `src/games/starringe/` — 星環ゲーム
+- `src/games/proto/` — 触って比べるための試作 (東京から西へ出店する「西へ、コンビニ」 / 並べて広げる「ひろがる街」 / 戦う放置3本: 拾う剣・いくさ絵巻・千回目の勇者 / 階を積む自販機の塔 / 深淵潜行の新しい形 / 星環の新しい形 / 自販機 / もぐら / 星獣 / 掘る / 砂 / 花火)。セーブは `proto_*` に分け、
+  既存ゲームと混ぜない
 - `src/input.rs` — クリック/タップ座標変換
+- `src/pointer.rs` — 点描の面を押す・引く・離す連続操作の読み取り
 - `src/time.rs` — 固定タイムステップ (10 ticks/sec)
 
 ### Design Principles
@@ -51,6 +54,16 @@ Ratzilla (ratatui wrapper) を使用し、10 ticks/sec の固定タイムステ�
 - アルファベット: `[A]`〜`[Z]`
 
 新しいキーを追加する場合は、この正規表現も更新すること。
+
+常夜灯の「なぞって灯を動かす」操作も JS 側で処理する。Rust が戦場の矩形を
+`window.everlightSteerRect` へ書き出し、その中で始まった指の動きを、指の位置
+への mousedown に変換する。戦場が画面から消える時は矩形を必ず消すこと
+（残すと、なぞり続けた指が次の画面のボタンを押す）。
+
+指やマウスの位置を毎フレーム読む操作 (試作の「引いて動かし、離して決める」) は
+`src/pointer.rs` を使う。`window.dotPointerRect` の中で始まった動きは JS が
+受け取り、タップにもスワイプにも変換しない。そのため面の上にボタンを重ねる
+画面では、矩形を消してからボタンを出すこと (残すとボタンが押せない)。
 
 二重発火防止は二重防御:
 - JS 側で `touchstart` 内 `e.preventDefault()` によりブラウザの compatibility mouse event を抑制
@@ -87,6 +100,11 @@ clippy の `disallowed_methods` で禁止済み（`clippy.toml` 参照）。ア�
 
 別 `<div>` / `<canvas>` / `<iframe>` を grid 上に重ねると `<pre>` ヒット検出が
 壊れるので絶対に避けること。
+
+例外は grid の**背面**に敷く点描の面 (`src/dot_field.rs`) だけ。`<pre>` より
+後ろにあり `pointer-events: none` なので、`elementFromPoint` は `<pre>` を返す。
+毎フレーム広い範囲が動く盤面はこれを使う。セルは1つ書き換わるだけで
+ブラウザが画面全体を塗り直すため、セルで動かすと画面が広いほど重くなる。
 
 **3. 新しい widget primitive を追加する時のチェックリスト**
 
@@ -197,7 +215,7 @@ clippy の `disallowed_methods` で禁止済み（`clippy.toml` 参照）。ア�
   持たせ、単純な接近ループより生き物らしい手応えにしている。実体弾/召喚は
   `state.elapsed_ticks`基準の一斉判定ではなく、狙撃者/詠唱者/浮遊霊と同じ
   `Enemy::ranged_charge`で個体ごとにcooldownを持たせる — 前者だと湧いた
-  瞬間の位相によっては、`wave_linear_difficulty`が高い高rank/高wave帯の
+  瞬間の位相によっては、`wave_speed_mult`が高い高rank/高wave帯の
   速いボスが次の判定tickより先に防衛線へ着いてしまい、一度も攻撃せずに
   退場する個体が発生する。初回だけcooldownを`period/3`に短縮しているのも
   同じ理由で、通常の`period`のままだと初回attackすら間に合わないボスが
@@ -216,9 +234,9 @@ clippy の `disallowed_methods` で禁止済み（`clippy.toml` 参照）。ア�
 - ランクはwave内の難易度カーブとは別に基礎難易度・討伐報酬倍率を
   底上げする (`logic::wave_difficulty`/`ember_reward_mult`) — 高ランクは
   危険だが実入りも良い、というリスク/リターンで牽引力を作る
-- `wave_difficulty` はそのランクの最終波 (`milestone_wave`) までは緩やかな
-  線形 (+12%/波) で伸ばし、それを越えて夜番を続けた場合だけ指数関数的に
-  跳ね上げる。恒久強化 (`camp.power_level` 等) には上限が無いため、線形
+- `wave_difficulty` はそのランクの最終波 (`milestone_wave`) までは序盤は
+  緩く、装備が揃い始める第5波あたりから急になる折れ線で伸ばし、それを越えて夜番を続けた場合だけ指数関数的に
+  跳ね上げる。恒久強化 (`camp.power_level` 等) には上限が無いため、折れ線
   のままだと「十分強化すればマイルストーンの先もいつまでも進める」状態
   になってしまう — 指数関数側が恒久強化の伸びを必ず追い越すことで、
   夜番そのものに終わりを作る
@@ -229,27 +247,41 @@ clippy の `disallowed_methods` で禁止済み（`clippy.toml` 参照）。ア�
   `POWER_COST_RAMP_LEVEL` (15) までは素の線形コストのまま (序盤の手触りは
   変えない) にし、それを超えた分だけ`POWER_COST_GROWTH_PER_LEVEL`で
   吊り上げる
-- 通常湧きは間隔短縮 (`spawn_interval_ticks`) に加えて同時湧き数
-  (`regular_spawn_batch_size`) もwaveと共に増やす。間隔短縮だけでは
-  第21波前後で頭打ちになるため、後半にかけて物量そのものが伸び続ける
-  Vampire Survivors的な「敵を大量に薙ぎ払う」快感を後半の主軸に据える。
-  `spawn_interval_ticks` の間隔短縮は全waveへ均等に効いてしまい、
-  数tick詰めるだけでも序盤の生存に直結してしまう
-  (`simulator::survival_balance_report`で実測済み) ため、物量を追加で
-  底上げする時は `SWARM_RAMP_WAVE`/`SWARM_WAVE_STEP`/`SWARM_MAX_BATCH`
-  側 (waveが進んでから初めて効く) を優先して触ること
+- 唯一の操作である「灯を動かす」が、結果に必ず効くようにする。自動照準の
+  武器 (光弾/氷華) が届くのは灯の真上の「光の柱」(`AIM_HALF_WIDTH`) の
+  中だけで、画面はその幅を実際に照らして見せる。盤面全体に届く照準だと、
+  どこに立っても同じ敵が同じ順に倒れる
+  (`simulator::moving_the_lantern_beats_standing_still` が守る不変条件)
+- 倒した敵は「残り火」(`EmberDrop`) を落とし、拾うと「灯の育ち」が進んで
+  強化を選べる。敵の前に居続けるか、燻る残り火を取りに行くかを毎秒の
+  判断にするための、もう1つの行き先。雑魚は育ちだけを、手強い敵だけが
+  残光を持つ — 1夜に千体単位で倒すので、全員に残光を持たせると拠点の
+  強化が数夜で買い尽くせてしまう
+- 敵の数は第1波から「常に数体が左右に散っている」密度に置き、波と共に
+  2乗で増やす (`spawn_rate_milli`)。増分を一定にすると、装備が揃った
+  中盤以降に画面が空く。1体あたりの脅威は小さく取り、鬼火は光弾1発で
+  砕ける。Vampire Survivors的な「大量に薙ぎ払う」快感を最初の1分から
+  出すため (`simulator::first_minute_is_busy_and_rewards_quickly`)
+- 戦場は点描の面 (`DotField`、`scene.rs`) に描く。暖かい色は灯・残り火・
+  宝箱、冷たい色は魔物、赤は避けるべき物だけに使い、魔物は種ごとに輪郭を
+  変える。光の外の魔物は影と目だけにして、照らす意味を見た目で伝える
+- 手応えは文字ではなく画面の変化で返す。撃破は敵の色の破片、被弾は
+  戦場の揺れ、育ちはゲージと音程の上がる回収音で伝え、ログは宝箱・ボス・
+  強化のような節目だけに使う。位置はtick (10/秒) の間を補間して毎フレーム
+  描く (`Game::set_frame_alpha`)
 - 次の目標は常に見える状態にする — 拠点画面に選択中ランクの目標
   (「第◯波『(ボス名)』を討伐する」) を常設表示する
 - 武器は最初から全種使えるのではなく、拠点で残光を払って一つずつ
   解放していく (`CampUpgrades.unlocked_weapons`/`logic::purchase_weapon_unlock`)。
   未解放の武器は初期武器にも夜番中の宝箱候補 (`logic::candidate_boons`)
   にもならない — 「使える手札がだんだん増えていく」体験そのものを進行の
-  一部にするため。既存4種 (散光/極光/光輪/流星) は解放制へ移行しても
-  最初の1〜2回の夜番でほぼ揃う安さに抑えている。これは既存のバランス
-  調整がこの4種すぐ使える前提で成り立っているためで、
+  一部にするため。最初から使えるのは光弾と光輪
+  (`INITIAL_WEAPONS`)、散光/極光/流星は最初の1〜2回の夜番でほぼ揃う
+  安さに抑えている。これは既存のバランス
+  調整がこれらをすぐ使える前提で成り立っているためで、
   `simulator::new_enemy_kinds_and_meteor_weapon_appear_over_a_long_run`
   で実際にAuroraShieldedや流星の到達が壊れていないことを検証している。
-  新武器3種 (氷華/雷光/波光) は既存4種よりはっきり高価にし、「だんだん
+  新武器3種 (氷華/雷光/波光) はそれらよりはっきり高価にし、「だんだん
   増やしていく」体験の主眼をこちらに置いている
 - 夜番開始時の初期武器 (`camp.starting_weapon`) と灯のタイプ
   (`camp.lantern_type`) を拠点で選べる。初期武器は解放済みの中からのみ
@@ -275,9 +307,16 @@ clippy の `disallowed_methods` で禁止済み（`clippy.toml` 参照）。ア�
   ナロー(モバイル)幅では画面が足りずリストの可読性を優先し、情景パネルは
   出さない
 
+- 拠点から入れる「短い夜」(`short_night/`) は、もう1つの遊び方の試作。油が
+  尽きるまで30秒前後の夜と、火種で伸ばす「灯の木」を交互に繰り返し、木の
+  先の満月を焼き尽くすと夜が明けて終わる。武器を持たず光そのものが魔物を
+  焼くので、夜の中の判断は「いま油を払ってどこを照らすか」だけになる。
+  夜番とは進行もセーブも独立している。枝3本のどれを先に伸ばしても届く
+  こと、見て動かすほど稼げることを `short_night/simulator.rs` で守る
+
 **今後の課題**:
 - `wave_difficulty` の指数関数側の係数 (`POST_MILESTONE_GROWTH_PER_WAVE`)
-  と同時湧き数の上限 (`SWARM_MAX_BATCH`) はシミュレーターでの実測を元に
+  と湧く速さ (`SPAWN_RATE_*`) はシミュレーターでの実測を元に
   決めた初期値であり、実プレイのフィードバックを踏まえた再調整の余地がある
 - 恒久強化 (`camp.light_level`/`power_level`) 自体はまだ無制限に伸びるだけの
   %バフ。`power_level`はコストの伸び方を変えて極端な積み上げを重くしたが

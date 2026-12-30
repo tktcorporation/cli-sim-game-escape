@@ -60,6 +60,15 @@ impl GameTime {
         ticks
     }
 
+    /// How far the clock is between the last tick and the next one (0.0..1.0).
+    ///
+    /// Logic runs at a fixed 10 ticks/sec while the browser draws at 60fps.
+    /// Renderers use this to draw positions between the previous and the
+    /// current tick, so motion stays smooth without raising the tick rate.
+    pub fn alpha(&self) -> f64 {
+        (self.accumulator / self.ms_per_tick).clamp(0.0, 1.0)
+    }
+
     /// Directly add ticks (useful for testing without timestamps).
     #[cfg(test)]
     pub fn add_ticks(&mut self, ticks: u32) {
@@ -137,6 +146,18 @@ mod tests {
         }
         // Should be approximately 10 ticks (1 second at 10 ticks/sec)
         assert!((9..=11).contains(&total), "expected ~10 ticks, got {}", total);
+    }
+
+    #[test]
+    fn alpha_tracks_progress_toward_the_next_tick() {
+        let mut gt = GameTime::new(10);
+        gt.update(0.0);
+        assert_eq!(gt.alpha(), 0.0);
+        gt.update(25.0);
+        assert!((gt.alpha() - 0.25).abs() < 1e-9);
+        // tick を消費した後は余りぶんだけ残る。
+        gt.update(130.0);
+        assert!((gt.alpha() - 0.30).abs() < 1e-9);
     }
 
     #[test]

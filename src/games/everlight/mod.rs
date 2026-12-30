@@ -15,6 +15,8 @@ pub mod actions;
 pub mod effects;
 pub mod logic;
 pub mod render;
+mod scene;
+pub mod short_night;
 pub mod save;
 pub mod state;
 
@@ -32,11 +34,15 @@ use crate::games::{Game, GameChoice};
 use crate::input::{ClickState, InputEvent};
 use crate::sound;
 use crate::time;
-use crate::widgets::ClickableGrid;
 
 use actions::*;
 use effects::EverlightEffects;
-use state::{Phase, COLUMNS};
+use short_night::logic::{Node, ShortNight};
+use state::{Phase, WORLD_W};
+
+/// 短夜の夜の途中で保存する間隔 (tick)。1夜が30秒前後と短いので、夜番の
+/// 自動保存より細かくする。
+const SHORT_NIGHT_SAVE_TICKS: u64 = 30;
 
 pub struct EverlightGame {
     pub state: state::EverlightState,
@@ -44,6 +50,8 @@ pub struct EverlightGame {
     prev: Cell<PrevSnapshot>,
     frame_clock: FrameClock,
     save_countdown: u32,
+    /// 短夜を遊んでいる間だけ `Some`。入力・時間・描画をすべて引き受ける。
+    short_night: Option<ShortNight>,
 }
 
 /// 前フレームのカウンタのスナップショット。render 毎に差分を見て演出を
@@ -54,10 +62,7 @@ pub struct EverlightGame {
 struct PrevSnapshot {
     phase: Phase,
     wave: u32,
-    breach_count: u32,
     light_hit_count: u32,
-    chest_caught_count: u32,
-    boss_spawn_count: u32,
     dawn_count: u32,
 }
 
@@ -66,11 +71,71 @@ impl PrevSnapshot {
         Self {
             phase: state.phase,
             wave: state.wave,
-            breach_count: state.breach_count,
             light_hit_count: state.light_hit_count,
-            chest_caught_count: state.chest_caught_count,
-            boss_spawn_count: state.boss_spawn_count,
             dawn_count: state.dawn_count,
+        }
+    }
+}
+
+/// 戦闘の出来事を音と振動へ変えるためのカウンタ。`PrevSnapshot` と同じく
+/// 単調増加カウンタの差分だけを見る。演出と違ってtickの直後に鳴らすのは、
+/// 描画を待つと最大1フレーム遅れて「当たった瞬間」からずれるため。
+#[derive(Clone, Copy)]
+struct SoundCounters {
+    vigil: bool,
+    kills: u32,
+    embers: u32,
+    light_hits: u32,
+    boons: u32,
+    bosses: u32,
+    dawns: u32,
+}
+
+impl SoundCounters {
+    fn capture(state: &state::EverlightState) -> Self {
+        Self {
+            vigil: state.phase == Phase::Vigil,
+            kills: state.kill_count,
+            embers: state.ember_caught_count,
+            light_hits: state.light_hit_count,
+            boons: state.boon_open_count,
+            bosses: state.boss_spawn_count,
+            dawns: state.dawn_count,
+        }
+    }
+
+    /// 同じtickに重なった出来事は、大きい方だけを鳴らす。全部鳴らすと
+    /// 節目の音が撃破音に埋もれる。撃破と回収だけは重ねてよい軽い音にして
+    /// あり、敵が多いほど自然に賑やかになる。
+    fn sounds_since(&self, now: &Self) -> Vec<&'static str> {
+        if self.vigil && !now.vigil {
+            return vec![sound::DEFEAT];
+        }
+        if now.dawns != self.dawns {
+            return vec![sound::VICTORY];
+        }
+        if now.bosses != self.bosses {
+            return vec![sound::BOSS_APPEAR];
+        }
+        if now.boons != self.boons {
+            return vec![sound::LEVEL_UP];
+        }
+        if now.light_hits != self.light_hits {
+            return vec![sound::DAMAGE];
+        }
+        let mut out = Vec::new();
+        if now.kills > self.kills {
+            out.push(sound::KILL);
+        }
+        if now.embers != self.embers {
+            out.push(sound::EMBER);
+        }
+        out
+    }
+
+    fn play_changes(&self, now: &Self) {
+        for name in self.sounds_since(now) {
+            sound::play(name);
         }
     }
 }
@@ -94,10 +159,122 @@ impl EverlightGame {
             prev: Cell::new(prev),
             frame_clock: FrameClock::new(),
             save_countdown: save::AUTOSAVE_INTERVAL,
+            short_night: None,
+        }
+    }
+
+    fn open_short_night(&mut self) -> bool {
+        #[allow(unused_mut)]
+        let mut game = ShortNight::default();
+        #[cfg(target_arch = "wasm32")]
+        if let Some(progress) = short_night::save::load() {
+            game.progress = progress;
+        }
+        self.short_night = Some(game);
+        sound::play(sound::SELECT);
+        true
+    }
+
+    fn save_short_night(&self) {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(game) = &self.short_night {
+            short_night::save::save(&game.banked());
+        }
+    }
+
+    /// 短夜の操作。キーも同じIDへ写して1か所で扱う。
+    fn act_in_short_night(&mut self, action_id: u16) -> bool {
+        let Some(game) = &mut self.short_night else { return false };
+        if game.night.is_some() {
+            if let Some(ratio) = steer_ratio(action_id) {
+                game.steer(ratio * WORLD_W);
+                return true;
+            }
+            if action_id == SHORT_NIGHT_END {
+                game.end_early();
+                return true;
+            }
+            return false;
+        }
+        if game.guard > 0 {
+            return true;
+        }
+        match action_id {
+            SHORT_NIGHT_GO => {
+                game.start_night();
+                sound::play(sound::SELECT);
+            }
+            SHORT_NIGHT_LEAVE => {
+                self.save_short_night();
+                self.short_night = None;
+                short_night::render::leave();
+                sound::play(sound::CLICK);
+            }
+            id => {
+                let Some(node) = id.checked_sub(SHORT_NIGHT_NODE_BASE).and_then(|i| Node::from_index(i as usize)) else {
+                    return false;
+                };
+                sound::play(if game.touch(node) { sound::PURCHASE } else { sound::CLICK });
+                self.save_short_night();
+            }
+        }
+        true
+    }
+
+    fn tick_short_night(&mut self, delta_ticks: u32) {
+        let Some(game) = &mut self.short_night else { return };
+        // いつ閉じられても失わせない。夜の決着は、余韻を待たずその場で残す。
+        let mut save_due = false;
+        for _ in 0..delta_ticks {
+            let before = game.night.as_ref().map(|n| (n.tally, n.afterglow.is_some(), n.moon_felled));
+            game.tick();
+            save_due |= game.night.is_some() && game.clock.is_multiple_of(SHORT_NIGHT_SAVE_TICKS);
+            let after = game.night.as_ref().map(|n| (n.tally, n.afterglow.is_some(), n.moon_felled));
+            let (Some((was, was_out, _)), Some((now, is_out, dawn))) = (before, after) else {
+                save_due |= before.is_some();
+                break;
+            };
+            if is_out && !was_out {
+                sound::play(if dawn { sound::VICTORY } else { sound::DEFEAT });
+                save_due = true;
+                continue;
+            }
+            if now.leaks > was.leaks {
+                sound::play(sound::DAMAGE);
+            }
+            if now.meteors > was.meteors {
+                sound::play(sound::CRITICAL);
+            }
+            if now.kills > was.kills {
+                sound::play(sound::KILL);
+            }
+            if now.embers > was.embers {
+                sound::play(sound::EMBER);
+            }
+        }
+        if save_due {
+            self.save_short_night();
         }
     }
 
     fn handle_key(&mut self, ch: char) -> bool {
+        if let Some(game) = &mut self.short_night {
+            let in_night = game.night.is_some();
+            return match ch {
+                'h' if in_night => {
+                    game.nudge(-9.0);
+                    true
+                }
+                'l' if in_night => {
+                    game.nudge(9.0);
+                    true
+                }
+                'r' if in_night => self.act_in_short_night(SHORT_NIGHT_END),
+                ' ' if !in_night => self.act_in_short_night(SHORT_NIGHT_GO),
+                'q' if !in_night => self.act_in_short_night(SHORT_NIGHT_LEAVE),
+                _ => false,
+            };
+        }
         if self.state.pending_boons.is_some() {
             return match ch {
                 '1' => self.choose_boon_and_notify(0),
@@ -172,6 +349,9 @@ impl EverlightGame {
     }
 
     fn handle_click(&mut self, action_id: u16) -> bool {
+        if self.short_night.is_some() {
+            return self.act_in_short_night(action_id);
+        }
         if self.state.pending_boons.is_some() {
             if (BOON_OPTION_BASE..BOON_OPTION_BASE + 3).contains(&action_id) {
                 return self.choose_boon_and_notify((action_id - BOON_OPTION_BASE) as usize);
@@ -200,6 +380,7 @@ impl EverlightGame {
                     sound::play(sound::SELECT);
                     true
                 }
+                SHORT_NIGHT_OPEN => self.open_short_night(),
                 CAMP_SCROLL_UP => {
                     adjust_scroll(&self.state.camp_scroll, -3);
                     true
@@ -257,13 +438,13 @@ impl EverlightGame {
                     self.flush_save();
                     true
                 }
-                id if (LANE_CLICK_BASE..LANE_CLICK_BASE + COLUMNS as u16).contains(&id) => {
-                    if let Some((lane, _row)) = ClickableGrid::decode(LANE_CLICK_BASE, COLUMNS, id) {
-                        logic::set_lantern_target_lane(&mut self.state, lane);
+                id => match steer_ratio(id) {
+                    Some(ratio) => {
+                        logic::steer_lantern_to(&mut self.state, ratio * WORLD_W);
+                        true
                     }
-                    true
-                }
-                _ => false,
+                    None => false,
+                },
             },
         }
     }
@@ -281,8 +462,11 @@ impl EverlightGame {
     }
 
     fn choose_boon_and_notify(&mut self, index: usize) -> bool {
+        if self.state.boon_guard_ticks > 0 {
+            return true;
+        }
         if logic::choose_boon(&mut self.state, index) {
-            sound::play(sound::LEVEL_UP);
+            sound::play(sound::ENHANCE);
         }
         true
     }
@@ -337,17 +521,8 @@ impl EverlightGame {
         if self.state.light_hit_count != prev.light_hit_count {
             effects.push_light_hit(header);
         }
-        if self.state.breach_count != prev.breach_count {
-            effects.push_breach(area);
-        }
-        if self.state.chest_caught_count != prev.chest_caught_count {
-            effects.push_chest_caught(area);
-        }
-        if self.state.boss_spawn_count != prev.boss_spawn_count {
-            effects.push_boss_appear(area);
-        }
         if self.state.dawn_count != prev.dawn_count {
-            effects.push_dawn(area);
+            effects.push_dawn(header);
         }
         // `!=` だと、夜番終了後 `start_vigil` が wave を1へ戻した時にも
         // 「波が変わった」と誤検知して無関係な進行演出が出てしまう
@@ -384,9 +559,15 @@ impl Game for EverlightGame {
     }
 
     fn tick(&mut self, delta_ticks: u32) {
+        if self.short_night.is_some() {
+            self.tick_short_night(delta_ticks);
+            return;
+        }
         let was_vigil = self.state.phase == Phase::Vigil;
+        let before = SoundCounters::capture(&self.state);
         let prev_max_unlocked_rank = self.state.camp.max_unlocked_rank;
         logic::tick_n(&mut self.state, delta_ticks);
+        before.play_changes(&SoundCounters::capture(&self.state));
 
         if was_vigil && self.state.phase == Phase::Camp {
             // 夜番終了でember/自己ベストが確定した直後 — 次の定期autosave
@@ -403,17 +584,36 @@ impl Game for EverlightGame {
         }
     }
 
+    fn set_frame_alpha(&mut self, alpha: f64) {
+        if let Some(game) = &mut self.short_night {
+            game.frame_alpha = alpha;
+        }
+        // 選択モーダルの間はtickが止まる。補間も止めないと、同じ1tickぶんの
+        // 動きを繰り返し描いて震えて見える。
+        self.state.frame_alpha = if self.state.pending_boons.is_some() { 1.0 } else { alpha };
+    }
+
     fn on_leave(&mut self) {
+        if let Some(game) = &mut self.short_night {
+            game.settle();
+            self.save_short_night();
+            self.short_night = None;
+        }
         // qキーやグローバル戻るボタンでの離脱はこのインスタンスを破棄する
         // (main.rsがAppStateを丸ごと差し替える) ため、夜番中に離脱すると
         // end_vigilを経ないまま自己ベストが確定せず終わる — 獲得ember
         // は保存されるのに記録だけ静かに消える非対称を防ぐため、離脱時も
         // 撤退と同じ扱いで確定させてから保存する (Camp中なら no-op)。
         logic::retreat_to_camp(&mut self.state);
+        render::leave_battlefield();
         self.flush_save();
     }
 
     fn render(&self, f: &mut Frame, area: Rect, click_state: &Rc<RefCell<ClickState>>) {
+        if let Some(game) = &self.short_night {
+            short_night::render::render(game, f, area, click_state);
+            return;
+        }
         self.detect_transitions(area);
         render::render(&self.state, f, area, click_state);
         let elapsed = self.frame_clock.elapsed(time::now_ms().unwrap_or(0.0));
@@ -508,13 +708,13 @@ mod tests {
     }
 
     #[test]
-    fn lane_click_moves_lantern_target() {
+    fn steering_moves_the_lantern_to_the_touched_position() {
         let mut game = EverlightGame::new();
         logic::start_vigil(&mut game.state);
-        assert!(game.handle_input(&click(LANE_CLICK_BASE)));
+        assert!(game.handle_input(&click(steer_action(0.0))));
         assert_eq!(game.state.lantern.target_lane, 0);
-        assert!(game.handle_input(&click(LANE_CLICK_BASE + 3)));
-        assert_eq!(game.state.lantern.target_lane, 3);
+        assert!(game.handle_input(&click(steer_action(0.73))));
+        assert!((game.state.lantern.target_x - WORLD_W * 0.73).abs() < 1.0, "触れた位置そのものへ向かう");
     }
 
     #[test]
@@ -576,6 +776,35 @@ mod tests {
     }
 
     #[test]
+    fn boon_modal_ignores_input_until_the_guard_expires() {
+        let mut game = EverlightGame::new();
+        logic::start_vigil(&mut game.state);
+        game.state.pending_boons = Some([BoonOption { kind: BoonKind::NewWeapon(WeaponKind::Aurora) }; 3]);
+        game.state.boon_guard_ticks = state::BOON_GUARD_TICKS;
+        game.handle_input(&click(BOON_OPTION_BASE));
+        assert!(game.state.pending_boons.is_some(), "戦闘中の連打がそのまま選択になってはいけない");
+        game.tick(state::BOON_GUARD_TICKS);
+        game.handle_input(&click(BOON_OPTION_BASE));
+        assert!(game.state.pending_boons.is_none());
+    }
+
+    #[test]
+    fn combat_sounds_follow_what_happened_in_the_tick() {
+        let mut state = state::EverlightState::new();
+        logic::start_vigil(&mut state);
+        let before = SoundCounters::capture(&state);
+        assert!(before.sounds_since(&SoundCounters::capture(&state)).is_empty());
+
+        state.kill_count += 3;
+        state.ember_caught_count += 1;
+        assert_eq!(before.sounds_since(&SoundCounters::capture(&state)), vec![sound::KILL, sound::EMBER]);
+
+        // 節目の音は撃破音に埋もれさせない。
+        state.boon_open_count += 1;
+        assert_eq!(before.sounds_since(&SoundCounters::capture(&state)), vec![sound::LEVEL_UP]);
+    }
+
+    #[test]
     fn boon_modal_click_is_consumed_and_ignores_lane_taps() {
         let mut game = EverlightGame::new();
         logic::start_vigil(&mut game.state);
@@ -585,7 +814,7 @@ mod tests {
             BoonOption { kind: BoonKind::NewWeapon(WeaponKind::Halo) },
         ]);
         // モーダル表示中はレーンタップを無視する (誤操作防止)。
-        assert!(!game.handle_input(&click(LANE_CLICK_BASE)));
+        assert!(!game.handle_input(&click(steer_action(0.0))));
         assert!(game.handle_input(&click(BOON_OPTION_BASE + 1)));
         assert!(game.state.loadout.weapons.iter().any(|w| w.kind == WeaponKind::Aurora));
     }
