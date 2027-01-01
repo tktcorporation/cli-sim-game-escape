@@ -24,7 +24,8 @@
   ],
   "referencePrefixes": ["docs/"],
   "referenceIgnoreFrom": [
-    "scripts/lib/docs-lifecycle/__tests__/**",
+    "scripts/docs-lifecycle/__tests__/**",
+    ".claude/skills/legal-doc-writing/SKILL.md",
     ".changeset/*.md",
     "**/CHANGELOG.md"
   ]
