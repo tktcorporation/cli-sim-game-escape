@@ -1,7 +1,7 @@
 {
   "name": "cli-sim-game-escape-e2e",
   "private": true,
-  "description": "Playwright E2E for the metropolis AI worker. Pure Rust 本体には含まれない devtool 群。",
+  "description": "Playwright E2E (metropolis AI worker + game smoke). Pure Rust 本体には含まれない devtool 群。",
   "scripts": {
     "e2e": "playwright test",
     "e2e:install": "playwright install --with-deps chromium",
@@ -9,6 +9,6 @@
     "test:docs-lifecycle": "bun scripts/docs-lifecycle/run.ts test"
   },
   "devDependencies": {
-    "@playwright/test": "^1.49.0"
+    "@playwright/test": "^1.66.1"
   }
 }

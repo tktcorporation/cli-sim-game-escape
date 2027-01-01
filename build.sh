@@ -39,7 +39,7 @@ rustup default stable
 rustup target add wasm32-unknown-unknown
 
 # ── Install Trunk from pre-built binary ────────────────────
-TRUNK_VERSION="${TRUNK_VERSION:-0.21.14}"
+TRUNK_VERSION="${TRUNK_VERSION:-0.22.3}"
 TRUNK_BIN="$CARGO_HOME/bin/trunk"
 if [ -x "$TRUNK_BIN" ] && "$TRUNK_BIN" --version 2>/dev/null | grep -q "$TRUNK_VERSION"; then
   echo "Trunk $TRUNK_VERSION already installed, skipping download"

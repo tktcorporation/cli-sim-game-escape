@@ -45,7 +45,7 @@ rustup target add wasm32-unknown-unknown
 # CLAUDE_CODE_REMOTE は常に Linux 想定だが、コンテナの CPU が x86_64 か
 # arm64 (aarch64) かはホスト次第なので `uname -m` で判別する。
 # 未対応 arch では cargo install に fallback (時間はかかるが確実に入る)。
-TRUNK_VERSION="${TRUNK_VERSION:-0.21.14}"
+TRUNK_VERSION="${TRUNK_VERSION:-0.22.3}"
 TRUNK_BIN="$CARGO_BIN_DIR/trunk"
 
 case "$(uname -m)" in

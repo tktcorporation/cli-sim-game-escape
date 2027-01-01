@@ -1,7 +1,7 @@
 import { defineConfig, devices } from "@playwright/test";
 
 /**
- * Playwright config for the metropolis AI worker E2E.
+ * Playwright config for the browser E2E (metropolis AI worker + game smoke).
  *
  * 本番と同じ multi-bundle 構成 (`trunk build` の `dist/` 配下に main bundle と
  * worker bundle が同居) を `python3 -m http.server` で serve した状態を chromium で
