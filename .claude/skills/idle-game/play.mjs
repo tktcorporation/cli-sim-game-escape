@@ -5,7 +5,7 @@
 //   初回だけ: pnpm install && pnpm e2e:install（手元の Chrome を使うなら CHROME_PATH=<実行ファイル>）
 //   /shot                           画面の写真を撮り、保存先を返す
 //   /tap?x=195&y=600&n=5&gap=120    n 回押す
-//   /drag?x=40&y=600&x2=350&y2=600  なぞる
+//   /drag?x=40&y=600&x2=350&y2=600  なぞる。&s=2 を付けると2秒かけ、同じ点どうしなら押し続ける
 //   /wait?s=5                       待つ
 // どの返事にも、開いてからの秒数と、ページで起きたエラーが付く。
 import { chromium } from "@playwright/test";
@@ -23,6 +23,7 @@ const browser = await chromium.launch({
   executablePath: process.env.CHROME_PATH,
   args: process.getuid?.() === 0 ? ["--no-sandbox"] : [],
 });
+browser.on("disconnected", () => process.exit()); // kill で止めたとき、ポートを握ったまま残らない
 const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true });
 const errors = [];
 page.on("pageerror", (e) => errors.push(String(e)));
@@ -45,7 +46,11 @@ const actions = {
   "/drag": async (n) => {
     await page.mouse.move(n("x"), n("y"));
     await page.mouse.down();
-    await page.mouse.move(n("x2"), n("y2"), { steps: 8 });
+    const steps = Math.max(8, Math.round(n("s") * 30));
+    for (let i = 1; i <= steps; i++) {
+      await page.mouse.move(n("x") + ((n("x2") - n("x")) * i) / steps, n("y") + ((n("y2") - n("y")) * i) / steps);
+      if (n("s")) await page.waitForTimeout((n("s") * 1000) / steps);
+    }
     await page.mouse.up();
     return "ok";
   },
