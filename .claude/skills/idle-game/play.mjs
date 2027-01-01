@@ -47,10 +47,12 @@ const actions = {
   "/drag": async (n) => {
     await page.mouse.move(n("x"), n("y"));
     await page.mouse.down();
+    const began = Date.now();
     const steps = Math.max(8, Math.round(n("s") * 30));
     for (let i = 1; i <= steps; i++) {
       await page.mouse.move(n("x") + ((n("x2") - n("x")) * i) / steps, n("y") + ((n("y2") - n("y")) * i) / steps);
-      if (n("s")) await page.waitForTimeout((n("s") * 1000) / steps);
+      // 動かす時間そのものも数えるので、刻みごとの待ちは予定の時刻までにする
+      if (n("s")) await page.waitForTimeout(Math.max(0, began + (n("s") * 1000 * i) / steps - Date.now()));
     }
     await page.mouse.up();
     return "ok";
