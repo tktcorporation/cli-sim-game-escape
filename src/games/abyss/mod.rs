@@ -351,6 +351,12 @@ impl Game for AbyssGame {
         }
     }
 
+    /// メニューへ戻るとこのインスタンスは破棄される。定期オートセーブを
+    /// 待つと、直前の最大30秒ぶんの進みが消える。
+    fn on_leave(&mut self) {
+        self.flush_save();
+    }
+
     fn render(&self, f: &mut Frame, area: Rect, click_state: &Rc<RefCell<ClickState>>) {
         self.detect_transitions(area);
         render::render(&self.state, f, area, click_state);
@@ -582,5 +588,14 @@ mod tests {
         // SetTab はセーブ非発火 (UI のみ)。
         assert!(!is_save_worthy(PlayerAction::SetTab(Tab::Roadmap)));
         assert!(!is_save_worthy(PlayerAction::ScrollUp));
+    }
+
+    #[test]
+    fn leaving_saves_without_waiting_for_the_autosave_timer() {
+        let mut game = AbyssGame::new();
+        game.tick(100);
+        assert!(game.save_countdown < save::AUTOSAVE_INTERVAL);
+        game.on_leave();
+        assert_eq!(game.save_countdown, save::AUTOSAVE_INTERVAL);
     }
 }
