@@ -7,13 +7,14 @@ import { test, expect, type Page } from "@playwright/test";
  * 壊れが見えないので、キー・マウス・タッチの各経路でメニューと各ゲームを往復する。
  */
 
-const GAMES: [key: string, title: RegExp][] = [
-  ["1", /Cookie Factory/],
-  ["2", /深淵潜行/],
+// 左上の題名は戻るボタンが上書きするので、その外に出る各ゲーム固有の文字列で照合する。
+const GAMES: [key: string, marker: RegExp][] = [
+  ["1", /CLICK!/],
+  ["2", /ボスまで/],
   ["3", /City/],
   ["4", /常夜灯/],
-  ["5", /星環/],
-  ["6", /玉響/],
+  ["5", /外縁の砂/],
+  ["6", /台を選ぶ/],
 ];
 
 const BACK_BUTTON = /戻る/;
@@ -87,10 +88,11 @@ async function openMenu(page: Page) {
   return errors;
 }
 
-async function expectGame(page: Page, title: RegExp) {
-  await expect.poll(() => gridText(page)).toMatch(title);
-  await expect.poll(() => gridText(page)).toMatch(BACK_BUTTON);
+async function expectGame(page: Page, marker: RegExp) {
+  // メニューにもゲーム名があるので、先に画面が切り替わったことを待つ。
   await expect.poll(() => gridText(page)).not.toMatch(MENU);
+  await expect.poll(() => gridText(page)).toMatch(marker);
+  await expect.poll(() => gridText(page)).toMatch(BACK_BUTTON);
   await expect.poll(() => rowWidths(page)).toHaveLength(1);
 }
 
@@ -106,11 +108,11 @@ async function backButtonPoint(page: Page) {
   return { x: row.x + 20, y: row.y + row.height / 2 };
 }
 
-for (const [key, title] of GAMES) {
+for (const [key, marker] of GAMES) {
   test(`game ${key} opens by key and returns by click`, async ({ page }) => {
     const errors = await openMenu(page);
     await page.keyboard.press(key);
-    await expectGame(page, title);
+    await expectGame(page, marker);
 
     const { x, y } = await backButtonPoint(page);
     await page.mouse.click(x, y);
