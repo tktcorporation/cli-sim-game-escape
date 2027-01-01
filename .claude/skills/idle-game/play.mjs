@@ -1,5 +1,6 @@
 // 別のエージェントに試作を遊ばせるための道具。スマホの縦画面で開き、HTTP で押す・なぞる・画面を見る。
-//   trunk build && python3 -m http.server -d dist 8181 &
+//   trunk build
+//   python3 -m http.server -d dist 8181 &
 //   node .claude/skills/idle-game/play.mjs http://127.0.0.1:8181/ [ポート]
 //   1枚で完結する HTML なら、ファイルのパスをそのまま渡せる（dist/index.html は真っ白になるので URL で開く）
 //   初回だけ: pnpm install && pnpm e2e:install（手元の Chrome を使うなら CHROME_PATH=<実行ファイル>）
