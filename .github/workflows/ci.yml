@@ -17,7 +17,7 @@ jobs:
     name: Test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       # nextest はテストごとの所要時間を可視化し、JUnit 出力で flake 追跡もできる。
@@ -27,14 +27,14 @@ jobs:
       # critique レポートは nextest（success-output=immediate）で流れ、
       # テスト本体が target/critique-report.txt を書く。
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: critique-report
           path: target/critique-report.txt
           if-no-files-found: warn
       # JUnit を artifact にしておくと PR 上で test reporting アクションが拾える。
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: junit
           path: target/nextest/ci/junit.xml
@@ -44,7 +44,7 @@ jobs:
     name: WASM Build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -59,7 +59,7 @@ jobs:
     name: Docs Lifecycle Lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # 鮮度チェックはコミット日時を使うため、shallow clone だと機能しない
           # （scripts/docs-lifecycle 側は shallow を検知して警告付きスキップに倒すが、
@@ -79,12 +79,12 @@ jobs:
     name: E2E (Playwright)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
       # --locked: trunk が同梱する Cargo.lock をそのまま使う。無指定だと
@@ -97,7 +97,7 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npx playwright test
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: playwright-report
           path: playwright-report/

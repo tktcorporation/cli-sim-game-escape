@@ -17,9 +17,9 @@ rustup component add clippy
 rustup target add wasm32-unknown-unknown
 
 # ── Trunk (WASM ビルドシステム) ────────────────────────────
-# netlify build.sh / CI と同じ 0.21.14 に固定。prebuilt バイナリを直接展開する
+# netlify build.sh と同じ版に固定。prebuilt バイナリを直接展開する
 # (cargo install より速く、trunk の推移的依存の非互換更新にも影響されない)。
-TRUNK_VERSION="0.21.14"
+TRUNK_VERSION="0.22.3"
 if [ -x "$CARGO_BIN/trunk" ] && "$CARGO_BIN/trunk" --version 2>/dev/null | grep -q "$TRUNK_VERSION"; then
   echo "trunk $TRUNK_VERSION already installed"
 else
