@@ -75,6 +75,7 @@ jobs:
     # Metropolis AI Web Worker が「沈黙」せず実際に応答することを検証する。
     # tests/lint_worker_entry.rs (静的 lint) と Playwright (実 chromium で
     # trunk build 後の dist/ を起動) の二段構え。lint は Test job に含まれる。
+    # 同じ dist/ で、メニューと全ゲームの起動・入力の往復も確かめる (smoke.spec.ts)。
     # untrusted input (PR title 等) を `run:` で展開していないので injection なし。
     name: E2E (Playwright)
     runs-on: ubuntu-latest

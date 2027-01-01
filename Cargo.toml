@@ -10,16 +10,20 @@ edition = "2021"
 # そのまま上げると入力が届かなくなる。上げる時は src/main.rs の入力登録と
 # index.html の dispatch 先を合わせて直し、tests/e2e/smoke.spec.ts を通すこと。
 ratzilla = "=0.3.0"
-# ratzilla 0.3 系が transitive で ratatui 0.30 を使う。`unstable-rendered-line-info`
-# feature を有効化するために直接依存を追加。Cargo の feature unification で
-# ratzilla 経由のリンクと同じ ratatui crate に feature が乗る。
-# `Paragraph::line_count` API を ClickableList::visual_height で使う。
-ratatui = { version = "0.30", default-features = false, features = ["unstable-rendered-line-info"] }
+# ratatui / ratatui-core / tachyonfx も固定する。ratatui-core 0.1.2 は全角文字の
+# 後続セルを差分に含めなくなり、ratzilla 0.3.0 の DOM 描画では日本語が消えた行が
+# 左へ詰まる (tests/lint_wide_char_diff.rs)。tachyonfx 0.25.1 以降は 0.1.2 を要求する。
+# ratzilla を上げる時にまとめて外す。
+# ratatui は `unstable-rendered-line-info` feature を有効化するために直接依存に
+# している。`Paragraph::line_count` を ClickableList::visual_height で使う。
+ratatui = { version = "=0.30.0", default-features = false, features = ["unstable-rendered-line-info"] }
+# 版の固定だけが目的 (上の ratatui の説明を参照)。
+ratatui-core = { version = "=0.1.0", default-features = false }
 # wasm feature が必須: SimpleRng::default() が std::time::SystemTime::now() を呼ぶが
 # これは wasm32-unknown-unknown で panic する。wasm feature を有効化すると web-time
 # クレートが SystemTime を Performance.now() ベースに差し替えて回避する。
 # (std-duration は wasm と排他なので enable しない。tachyonfx::Duration を直接使う。)
-tachyonfx = { version = "0.25", features = ["wasm"] }
+tachyonfx = { version = "=0.25.0", features = ["wasm"] }
 console_error_panic_hook = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
