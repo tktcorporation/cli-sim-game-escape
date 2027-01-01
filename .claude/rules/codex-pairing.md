@@ -1,32 +1,42 @@
-# Codex ペアプロ活用ルール
-
 Codex CLI (`codex`) はセカンドオピニオンを得るためのツール。判断が分かれる場面では Codex に壁打ちする。
 
-## 必ず使う場面（MUST）
+## 使うとよい場面
 
-- **PR 作成・push 前のレビュー**: `codex review --uncommitted` / `codex review --base main`
-- **設計方針が2つ以上あり迷う**: `codex exec "2案のトレードオフを分析して: ..."`
-- **バグ原因が10分以上特定できない**: `codex exec "このエラーの原因を調査して: ..."`
+どれも必須ではない。codex が使えない環境では、文脈を持たないサブエージェントに同じことを頼む。
 
-## 積極的に使う場面（SHOULD）
+- **レビューループのラウンド**: `codex review --base <default-branch>`。サブエージェントのレビューの代わりに選べる（`pr-self-review.md` の手順 1）。ループでは各ラウンドの修正をコミットしてから次に渡すため、`--uncommitted` では対象が空になる。`--uncommitted` はコミット前の手元確認にだけ使う
+- **設計方針が 2 つ以上あり迷う**: `codex exec "2案のトレードオフを分析して: ..."`
+- **バグ原因が 10 分以上特定できない**: `codex exec "このエラーの原因を調査して: ..."`
 
-リファクタ案比較、エッジケース洗い出し、SQL妥当性チェック、既存コード解読
+リファクタ案の比較、エッジケースの洗い出し、SQL の妥当性チェック、既存コードの解読でも使える。
 
 ## 使い方
 
 ```bash
 codex exec -c sandbox_mode='"danger-full-access"' "プロンプト"                        # 非インタラクティブ実行
 codex review -c sandbox_mode='"danger-full-access"' --uncommitted                     # ワークツリーのレビュー
-codex review -c sandbox_mode='"danger-full-access"' --base main                       # main差分レビュー
 codex exec -c sandbox_mode='"danger-full-access"' "エッジケースを洗い出して" < file   # ファイル渡し
+
+# default branch 差分のレビュー。ブランチ名は origin/HEAD から導出する（worktree.md 参照）
+default_branch="$(git symbolic-ref --short refs/remotes/origin/HEAD | sed 's@^origin/@@')"
+codex review -c sandbox_mode='"danger-full-access"' --base "$default_branch"
 ```
 
-### `-c sandbox_mode='"danger-full-access"'` は devcontainer では必須
+インタラクティブモード（引数なし `codex`）は使わない。大きなプロンプトは `timeout 120` を付ける。Codex の出力は参考意見で、最終判断は自分が行う。
 
-devcontainer (orbstack) は kernel が nested user namespace を許可しないため、Codex 内蔵の bubblewrap が `bwrap: No permissions to create a new namespace` で exit 1 し、`codex review` の子コマンド（`git status` 等）が全滅する。devcontainer 自体が外部サンドボックスとして host から隔離されているので、Codex 側のサンドボックスは委譲して無効化する。
+## サンドボックスを無効化する条件
 
-`-c` で config を上書きする方式に統一する理由: `--dangerously-bypass-approvals-and-sandbox` フラグは `codex exec` 限定で、`codex review` には対応フラグが無く `-c` でしか sandbox を切り替えられない。書き分けると writeup と allowlist が増えるので、両サブコマンドで通る `-c sandbox_mode='"danger-full-access"'` に揃える。`approval_policy` は非インタラクティブ実行で default `never` のため省略。
+`-c sandbox_mode='"danger-full-access"'` は Codex 側のサンドボックスを無効化する指定で、次の 2 条件を両方満たす環境でだけ付ける。
 
-フラグを忘れたときの症状: `codex exec "say hello"` のような子コマンドを spawn しない呼び出しは通るが、`codex review --uncommitted` は exit 1。再現したらフラグの付け忘れを疑う。
+1. `codex sandbox -- /bin/true` が `bwrap: No permissions to create a new namespace` で失敗する（kernel が nested user namespace を許可しない）
+2. 実行環境そのものがコンテナ・VM の内側にあり、host から隔離されている
 
-**注意**: インタラクティブモード（引数なし `codex`）は使わない。大きなプロンプトは `timeout 120` を付ける。Codex の出力は参考意見、最終判断は自分が行う。
+判定はコンテナの rebuild 後と Codex の更新後に毎回やり直す。判定が通る環境ではフラグを外し、Codex の隔離をそのまま使う。隔離されていない host で 1 が失敗するなら、無効化ではなく bubblewrap が動く条件を整える（unprivileged user namespace の許可、setuid の bubblewrap 等）。
+
+無効化すると、ホストカーネルは外側のコンテナ・VM が引き続き守るが、ワークスペース・実行環境内の認証情報・ネットワークを Codex から守る境界は無くなる。認証情報を置いた環境では、その到達範囲を許容できることが前提になる。
+
+1 が失敗する環境では、Codex は `sandbox: workspace-write` と表示したまま隔離なしで実行し、フラグを忘れても exit 0 で完走する。表示を防御と読み替えず、その環境ではフラグを常時付ける。
+
+コンテナの seccomp を緩めて user namespace を解禁する対処はしない。失う防御が実行環境の全プロセスに及ぶ一方、得られるのは Codex 単体の隔離だけで、共有テンプレート経由で外側に VM を持たない環境にも緩和が届く。
+
+`-c` で config を上書きする方式に揃えるのは、`--dangerously-bypass-approvals-and-sandbox` が `codex exec` 専用で、`codex review` では `-c` でしか sandbox を切り替えられないため。`approval_policy` は非インタラクティブ実行で既定が `never` なので省略する。

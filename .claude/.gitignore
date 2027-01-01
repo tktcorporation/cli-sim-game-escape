@@ -1,2 +1,9 @@
 *.local.json
-.pr-review-count
+!settings.local.json
+.session/
+plans/
+pr-review/
+worktrees/
+hooks/package.json
+hooks/bun.lock
+hooks/node_modules/

@@ -25,7 +25,7 @@ lint/format/typecheck/test/ビルドコマンドを実行する場合は、同�
 
 **Why**: Workflow ツールの `agent()` は `min(16, cpu核数-2)` で同時実行数を
 自動的に制限するが、Task/Agent ツール経由のサブエージェント
-(subagent-driven-development スキル等) には同様の上限がない。vCPU数が少なく
+(実装を委譲するスキル等) には同様の上限がない。vCPU数が少なく
 メモリに余裕の無い devcontainer で検証ツールチェーンを積んだサブエージェント
 を無制限に並列化すると、メモリ枯渇からホスト全体の OOM killer 発火に直結する。
 
@@ -37,7 +37,8 @@ lint/format/typecheck/test/ビルドコマンドを実行する場合は、同�
 ## 再発時の対応
 
 `ps aux --sort=-%mem | head` と `free -h` でメモリ状況を確認する。暴走ワー
-カーが見つかった場合は、無関係なプロセスを巻き込まないよう
-`pkill -f '<具体的なコマンド名>'`(例: `pkill -f vitest`, `pkill -f tsc`)
-で対象を絞って kill する。`lsof`+`kill` や `fuser -k` のような広範囲 kill は
-禁止(既存 hook でブロック済み)。
+カーが見つかった場合は、その行の PID を読み取り、`kill <PID>` で 1 プロセス
+ずつ止める。対象は自分が起動したプロセスに限り、エディタや devcontainer の
+プロセスでないことを確認してから止める。プロセス名のパターンで一括して kill
+する方法（`pkill` のパターン指定、`lsof` や `fuser` の結果を `kill` へ渡す方法）
+は無関係なプロセスを巻き込むため禁止で、代表的な構文は hook がブロックする。
